@@ -49,9 +49,12 @@ export class FakeWhatsApp implements WhatsAppPort {
   async react(jid: string, key: WAMessageKey, emoji: string): Promise<void> {
     this.reactions.push({ jid, key, emoji });
   }
-  edits: { jid: string; key: WAMessageKey; text: string }[] = [];
+  edits: { jid: string; key: WAMessageKey; text: string; caption?: boolean }[] = [];
   async editText(jid: string, key: WAMessageKey, text: string): Promise<void> {
     this.edits.push({ jid, key, text });
+  }
+  async editCaption(jid: string, key: WAMessageKey, _original: unknown, caption: string): Promise<void> {
+    this.edits.push({ jid, key, text: caption, caption: true });
   }
   async sendText(jid: string, text: string, quoted?: WAMessage): Promise<string> {
     this.sent.push({ jid, text, quoted });

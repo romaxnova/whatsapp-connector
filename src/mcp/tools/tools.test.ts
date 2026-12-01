@@ -287,7 +287,7 @@ test('react: one emoji on a message, with its author in a group; removed with re
   for (const e of ['a', '👍👍', '1', ':)']) assert.ok(!isEmoji(e), e);
 });
 
-test('edit: the own recent text message of the user gets new text; others, old ones and media are refused', async () => {
+test('edit: the own recent messages of the user get new text or caption; others and old ones are refused', async () => {
   const ctx = seeded();
   const now = Math.floor(Date.now() / 1000);
   ctx.store.ingest(
@@ -304,8 +304,10 @@ test('edit: the own recent text message of the user gets new text; others, old o
   assert.match(ok.text, /"before": "On se voit a 18h"/);
   assert.match((await call(editMessageTool, { chat: ALICE, message_id: 'D1', text: 'x' }, ctx)).text, /Only messages the user sent/);
   assert.match((await call(editMessageTool, { chat: ALICE, message_id: 'OLD', text: 'x' }, ctx)).text, /within 15 minutes/);
-  assert.match((await call(editMessageTool, { chat: ALICE, message_id: 'PIC', text: 'x' }, ctx)).text, /only text messages/);
-  assert.equal(ctx.wa.edits.length, 1, 'nothing else was sent');
+  const cap = await call(editMessageTool, { chat: ALICE, message_id: 'PIC', text: 'la terrasse' }, ctx);
+  assert.equal(cap.isError, false, cap.text);
+  assert.deepEqual(ctx.wa.edits[1], { jid: ALICE, key: { remoteJid: ALICE, id: 'PIC', fromMe: true }, text: 'la terrasse', caption: true });
+  assert.equal(ctx.wa.edits.length, 2, 'nothing else was sent');
 });
 
 test('schedule: a message for later is queued with its recipient and local time, listed, and cancelled', async () => {
@@ -338,4 +340,14 @@ test('status: groups the phone sent no history for are named, with what to do', 
   assert.match(s.without_history!.note, /fills in by itself/);
   ctx.store.ingest([waMsg({ chat: QUIET, id: 'Q1', participant: ALICE, ts: 1_763_500_000, message: { conversation: 'AG le 12' } })], { live: true });
   assert.equal(ctx.store.withoutHistory().groups, 0);
+});
+
+test('caption edits carry the media message with only the caption changed', async () => {
+  const { withCaption } = await import('../../whatsapp/content.js');
+  const img = { imageMessage: { caption: 'old', mimetype: 'image/jpeg', directPath: '/a' } };
+  assert.deepEqual(withCaption(img, 'new'), { imageMessage: { caption: 'new', mimetype: 'image/jpeg', directPath: '/a' } });
+  const doc = { documentWithCaptionMessage: { message: { documentMessage: { fileName: 'virement.pdf', caption: 'paid' } } } };
+  assert.deepEqual(withCaption(doc, 'Done'), { documentWithCaptionMessage: { message: { documentMessage: { fileName: 'virement.pdf', caption: 'Done' } } } });
+  assert.deepEqual(withCaption({ documentMessage: { fileName: 'a.pdf' } }, 'Done'), { documentMessage: { fileName: 'a.pdf', caption: 'Done' } });
+  assert.equal(withCaption({ conversation: 'hi' }, 'x'), undefined);
 });

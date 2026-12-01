@@ -242,7 +242,7 @@ export const editMessageTool = defineTool({
   name: 'whatsapp_edit_message',
   title: 'Edit a sent WhatsApp message',
   description:
-    "Replaces the text of a message the user sent, as WhatsApp's own Edit does: the recipients see the new text marked \"Edited\". WhatsApp allows it only for text messages and only within 15 minutes of sending; later, send a short correction instead. Give the whole new text, not just the changed words. Unless the user dictated the new wording, show it first and edit once they agree.",
+    "Replaces the text of a message the user sent, or the caption of a photo, video or document they sent, as WhatsApp's own Edit does: the recipients see it marked \"Edited\". WhatsApp allows it only within 15 minutes of sending; later, send a short correction instead. Give the whole new text, not just the changed words. Unless the user dictated the new wording, show it first and edit once they agree.",
   inputSchema: {
     chat: chatParam,
     message_id: z.string().min(4).max(128).describe("The user's message to change (the id after # in whatsapp_read_chat, or message_id from a send)."),
@@ -259,11 +259,16 @@ export const editMessageTool = defineTool({
     if (!m) throw new ToolInputError(`No message ${id} in ${chat.name}.`);
     if (!m.fromMe) return errorResult('Only messages the user sent can be edited.');
     if (m.deleted) return errorResult('That message was deleted.');
-    if (m.kind !== 'text') return errorResult(`That message is a ${m.kind}: WhatsApp edits only text messages. Send a correction instead.`);
+    const captioned = m.kind === 'image' || m.kind === 'video' || m.kind === 'document';
+    if (m.kind !== 'text' && !captioned) return errorResult(`That message is a ${m.kind}: WhatsApp edits only text and the captions of photos, videos and documents. Send a correction instead.`);
+    const original = captioned ? ctx.store.rawMessage(m.chatJid, m.id)?.message : undefined;
+    if (captioned && !original) return errorResult('The original of that file is not kept here, so its caption cannot be edited from here. Edit it on the phone (press the message → Edit).');
     const age = Math.floor(Date.now() / 1000) - m.ts;
     if (age > EDIT_WINDOW_S) return errorResult(`It was sent ${Math.round(age / 60)} minutes ago: WhatsApp allows editing only within 15 minutes. Send a short correction instead (for example as a reply to it, with reply_to).`);
     if ((m.text ?? '') === args.text) return jsonResult({ edited: false, note: 'The new text is the same as the current one.' });
-    await ctx.wa.editText(m.chatJid, { remoteJid: m.chatJid, id: m.id, fromMe: true }, args.text);
+    const key = { remoteJid: m.chatJid, id: m.id, fromMe: true };
+    if (original) await ctx.wa.editCaption(m.chatJid, key, original, args.text);
+    else await ctx.wa.editText(m.chatJid, key, args.text);
     return jsonResult({ edited: true, chat: chat.name, message_id: m.id, before: (m.text ?? '').slice(0, 300), after: args.text.slice(0, 300) });
   },
 });

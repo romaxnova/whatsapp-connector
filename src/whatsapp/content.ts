@@ -60,6 +60,20 @@ function num(v: unknown): number | undefined {
 }
 
 /** The text of a message content (body or caption), whatever its kind. */
+/**
+ * The media message of `original` (photo, video or document) with a new caption, as WhatsApp's edit of a
+ * caption carries it; undefined when the message has no media that takes a caption.
+ */
+export function withCaption(original: proto.IMessage | null | undefined, caption: string): proto.IMessage | undefined {
+  const doc = original?.documentWithCaptionMessage?.message?.documentMessage;
+  if (doc) return { documentWithCaptionMessage: { message: { documentMessage: { ...doc, caption } } } };
+  for (const type of ['imageMessage', 'videoMessage', 'documentMessage'] as const) {
+    const media = original?.[type];
+    if (media) return { [type]: { ...media, caption } };
+  }
+  return undefined;
+}
+
 export function textOf(content: proto.IMessage | null | undefined): string | undefined {
   const m = normalizeMessageContent(content);
   if (!m) return undefined;

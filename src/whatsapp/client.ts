@@ -11,6 +11,7 @@ import makeWASocket, {
   DisconnectReason,
   downloadMediaMessage,
   fetchLatestWaWebVersion,
+  generateMessageIDV2,
   makeCacheableSignalKeyStore,
   proto,
   type AnyMessageContent,
@@ -22,6 +23,7 @@ import QRCode from 'qrcode';
 import type { Logger } from '../log.js';
 import { withoutUnfinishedPairing, type SqliteAuthState } from './auth-state.js';
 import { IngestError, type MessageStore } from './store.js';
+import { withCaption } from './content.js';
 
 export type LinkState =
   | { state: 'unlinked' }
@@ -51,6 +53,8 @@ export interface WhatsAppPort {
   react(jid: string, key: WAMessageKey, emoji: string): Promise<void>;
   /** Replaces the text of a message the user sent (WhatsApp allows it for 15 minutes). */
   editText(jid: string, key: WAMessageKey, text: string): Promise<void>;
+  /** Replaces the caption of a photo, video or document the user sent (same 15 minutes). */
+  editCaption(jid: string, key: WAMessageKey, original: proto.IMessage, caption: string): Promise<void>;
   download(msg: WAMessage): Promise<Buffer>;
   markRead(keys: { remoteJid: string; id: string; participant?: string; fromMe: false }[]): Promise<void>;
   /** Fresh group details from WhatsApp (also stored). */
@@ -417,6 +421,17 @@ export class WhatsAppService implements WhatsAppPort {
   async editText(jid: string, key: WAMessageKey, text: string): Promise<void> {
     // The edit goes out as its own message; stored, it updates the original's text (marked edited).
     await this.send(jid, { text, edit: key });
+  }
+
+  async editCaption(jid: string, key: WAMessageKey, original: proto.IMessage, caption: string): Promise<void> {
+    // Baileys builds edits from text only; a caption edit carries the media message itself with the new caption.
+    const edited = withCaption(original, caption);
+    if (!edited) throw new Error('This message has no photo, video or document caption to edit.');
+    const sock = this.open();
+    const message: proto.IMessage = { protocolMessage: { key, type: proto.Message.ProtocolMessage.Type.MESSAGE_EDIT, editedMessage: edited, timestampMs: Date.now() } };
+    const messageId = generateMessageIDV2(sock.user?.id);
+    await sock.relayMessage(jid, message, { messageId });
+    this.store.ingest([{ key: { remoteJid: jid, id: messageId, fromMe: true }, message, messageTimestamp: Math.floor(Date.now() / 1000) } as WAMessage], { live: true });
   }
 
   sendFile(jid: string, file: OutgoingFile, quoted?: WAMessage): Promise<string> {
