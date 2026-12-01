@@ -49,6 +49,8 @@ export interface WhatsAppPort {
   sendVoice(jid: string, note: { ogg: Buffer; seconds: number; waveform: Uint8Array }, quoted?: WAMessage): Promise<string>;
   /** Puts an emoji reaction on a message, or removes ours with an empty emoji. */
   react(jid: string, key: WAMessageKey, emoji: string): Promise<void>;
+  /** Replaces the text of a message the user sent (WhatsApp allows it for 15 minutes). */
+  editText(jid: string, key: WAMessageKey, text: string): Promise<void>;
   download(msg: WAMessage): Promise<Buffer>;
   markRead(keys: { remoteJid: string; id: string; participant?: string; fromMe: false }[]): Promise<void>;
   /** Fresh group details from WhatsApp (also stored). */
@@ -410,6 +412,11 @@ export class WhatsAppService implements WhatsAppPort {
 
   async react(jid: string, key: WAMessageKey, emoji: string): Promise<void> {
     await this.send(jid, { react: { text: emoji, key } });
+  }
+
+  async editText(jid: string, key: WAMessageKey, text: string): Promise<void> {
+    // The edit goes out as its own message; stored, it updates the original's text (marked edited).
+    await this.send(jid, { text, edit: key });
   }
 
   sendFile(jid: string, file: OutgoingFile, quoted?: WAMessage): Promise<string> {

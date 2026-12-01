@@ -10,7 +10,7 @@ import { openDatabase } from '../../db.js';
 import { makePdf, makePng } from '../../test-fixtures.js';
 import { listChatsTool, readChatTool, searchTool, markReadTool, statusTool } from './chats.js';
 import { filesToLinkTool, getFileTool, listFilesTool } from './files.js';
-import { createUploadLinkTool, isEmoji, reactTool, sendFileTool, sendMessageTool, sendVoiceTool } from './send.js';
+import { createUploadLinkTool, editMessageTool, isEmoji, reactTool, sendFileTool, sendMessageTool, sendVoiceTool } from './send.js';
 import { createMcpServer } from '../server.js';
 import { allTools } from './index.js';
 import { spawnSync } from 'node:child_process';
@@ -285,6 +285,27 @@ test('react: one emoji on a message, with its author in a group; removed with re
   assert.equal(ctx.wa.reactions[1]!.emoji, '');
   for (const e of ['❤️', '👍🏽', '🇫🇷', '👨‍👩‍👧', '😂']) assert.ok(isEmoji(e), e);
   for (const e of ['a', '👍👍', '1', ':)']) assert.ok(!isEmoji(e), e);
+});
+
+test('edit: the own recent text message of the user gets new text; others, old ones and media are refused', async () => {
+  const ctx = seeded();
+  const now = Math.floor(Date.now() / 1000);
+  ctx.store.ingest(
+    [
+      waMsg({ chat: ALICE, id: 'MINE', fromMe: true, ts: now - 60, message: { conversation: 'On se voit a 18h' } }),
+      waMsg({ chat: ALICE, id: 'OLD', fromMe: true, ts: now - 20 * 60, message: { conversation: 'Ancien' } }),
+      waMsg({ chat: ALICE, id: 'PIC', fromMe: true, ts: now - 60, message: { imageMessage: { caption: 'photo', mimetype: 'image/jpeg', mediaKey: Buffer.alloc(32, 1), directPath: '/z' } } }),
+    ],
+    { live: true },
+  );
+  const ok = await call(editMessageTool, { chat: ALICE, message_id: 'MINE', text: 'On se voit à 18h30' }, ctx);
+  assert.equal(ok.isError, false, ok.text);
+  assert.deepEqual(ctx.wa.edits, [{ jid: ALICE, key: { remoteJid: ALICE, id: 'MINE', fromMe: true }, text: 'On se voit à 18h30' }]);
+  assert.match(ok.text, /"before": "On se voit a 18h"/);
+  assert.match((await call(editMessageTool, { chat: ALICE, message_id: 'D1', text: 'x' }, ctx)).text, /Only messages the user sent/);
+  assert.match((await call(editMessageTool, { chat: ALICE, message_id: 'OLD', text: 'x' }, ctx)).text, /within 15 minutes/);
+  assert.match((await call(editMessageTool, { chat: ALICE, message_id: 'PIC', text: 'x' }, ctx)).text, /only text messages/);
+  assert.equal(ctx.wa.edits.length, 1, 'nothing else was sent');
 });
 
 test('schedule: a message for later is queued with its recipient and local time, listed, and cancelled', async () => {

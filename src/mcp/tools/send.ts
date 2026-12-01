@@ -235,4 +235,37 @@ export const reactTool = defineTool({
   },
 });
 
-export const sendTools = [sendMessageTool, sendFileTool, sendVoiceTool, reactTool, createUploadLinkTool, listUploadsTool];
+/** How long WhatsApp lets a sent message be edited. */
+export const EDIT_WINDOW_S = 15 * 60;
+
+export const editMessageTool = defineTool({
+  name: 'whatsapp_edit_message',
+  title: 'Edit a sent WhatsApp message',
+  description:
+    "Replaces the text of a message the user sent, as WhatsApp's own Edit does: the recipients see the new text marked \"Edited\". WhatsApp allows it only for text messages and only within 15 minutes of sending; later, send a short correction instead. Give the whole new text, not just the changed words. Unless the user dictated the new wording, show it first and edit once they agree.",
+  inputSchema: {
+    chat: chatParam,
+    message_id: z.string().min(4).max(128).describe("The user's message to change (the id after # in whatsapp_read_chat, or message_id from a send)."),
+    text: z.string().min(1).max(20_000).describe('The complete new text.'),
+    allow_placeholders: allowPlaceholders,
+  },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  async handler(args, ctx) {
+    const blank = placeholderIn(args.text);
+    if (blank && !args.allow_placeholders) return errorResult(`The text still has a blank to fill: ${blank}. Ask the user for that detail, or pass allow_placeholders: true if it belongs there.`);
+    const chat = await resolveChat(ctx, args.chat);
+    const id = args.message_id.trim().replace(/^#/, '');
+    const m = ctx.store.findMessage(id, chat.jid)[0];
+    if (!m) throw new ToolInputError(`No message ${id} in ${chat.name}.`);
+    if (!m.fromMe) return errorResult('Only messages the user sent can be edited.');
+    if (m.deleted) return errorResult('That message was deleted.');
+    if (m.kind !== 'text') return errorResult(`That message is a ${m.kind}: WhatsApp edits only text messages. Send a correction instead.`);
+    const age = Math.floor(Date.now() / 1000) - m.ts;
+    if (age > EDIT_WINDOW_S) return errorResult(`It was sent ${Math.round(age / 60)} minutes ago: WhatsApp allows editing only within 15 minutes. Send a short correction instead (for example as a reply to it, with reply_to).`);
+    if ((m.text ?? '') === args.text) return jsonResult({ edited: false, note: 'The new text is the same as the current one.' });
+    await ctx.wa.editText(m.chatJid, { remoteJid: m.chatJid, id: m.id, fromMe: true }, args.text);
+    return jsonResult({ edited: true, chat: chat.name, message_id: m.id, before: (m.text ?? '').slice(0, 300), after: args.text.slice(0, 300) });
+  },
+});
+
+export const sendTools = [sendMessageTool, sendFileTool, sendVoiceTool, reactTool, editMessageTool, createUploadLinkTool, listUploadsTool];
