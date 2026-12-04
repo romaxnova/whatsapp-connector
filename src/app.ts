@@ -4,6 +4,7 @@
  * and the browser pages.
  */
 import type { ScheduledStore } from './schedule/scheduled.js';
+import type { ApprovalStore, PendingApproval } from './security/approvals.js';
 import type { MediaTextCache } from './media/media-text.js';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { rateLimit } from 'express-rate-limit';
@@ -20,7 +21,8 @@ import type { ClientRegistry } from './auth/clients.js';
 import type { ConnectorOAuthProvider } from './auth/provider.js';
 import type { Logger } from './log.js';
 import { errorSummary } from './log.js';
-import { createMcpServer } from './mcp/server.js';
+import * as z from 'zod';
+import { createMcpServer, runTool } from './mcp/server.js';
 import type { ToolContext, ToolDefinition } from './mcp/registry.js';
 import { UploadStore } from './uploads.js';
 import type { MessageStore } from './whatsapp/store.js';
@@ -44,6 +46,8 @@ export interface AppDeps {
   fetchImpl?: typeof fetch;
   mediaText?: MediaTextCache;
   scheduled?: ScheduledStore;
+  /** First messages waiting for the owner's approval; without it, such sends are refused. */
+  approvals?: ApprovalStore;
 }
 
 export function createApp(d: AppDeps): Express {
@@ -75,7 +79,7 @@ export function createApp(d: AppDeps): Express {
 
   // ---- MCP endpoint ----
   const uploads = d.uploads ?? new UploadStore();
-  const ctx: ToolContext = { config, log, uploads, store: d.messages, wa: d.wa, ...(d.fetchImpl ? { fetchImpl: d.fetchImpl } : {}), ...(d.mediaText ? { mediaText: d.mediaText } : {}), ...(d.scheduled ? { scheduled: d.scheduled } : {}) };
+  const ctx: ToolContext = { config, log, uploads, store: d.messages, wa: d.wa, ...(d.fetchImpl ? { fetchImpl: d.fetchImpl } : {}), ...(d.mediaText ? { mediaText: d.mediaText } : {}), ...(d.scheduled ? { scheduled: d.scheduled } : {}), ...(d.approvals ? { approvals: d.approvals } : {}) };
   const mcp = express.Router();
   mcp.use(rateLimit({ windowMs: 60 * 1000, limit: 300, standardHeaders: true, legacyHeaders: false }));
   if (config.anthropicIpLock) mcp.use(ipAllowlist(config.anthropicIpRanges, log));
@@ -124,7 +128,20 @@ export function createApp(d: AppDeps): Express {
   app.use('/upload', uploadRouter(uploads, log));
 
   // ---- Browser pages ----
-  app.use(createWebRouter({ config, store: d.store, clients: d.clients, provider: d.provider, log, wa: d.wa, messages: d.messages }));
+  // The owner's tap on an approval page runs the held call through the same tool handler, marked as approved.
+  const runApproved = async (p: PendingApproval) => {
+    const def = d.tools.find((t) => t.name === p.tool);
+    if (!def) return { ok: false, text: `${p.tool} is not available on this server.` };
+    let args: unknown;
+    try {
+      args = z.object(def.inputSchema).parse(p.args);
+    } catch {
+      return { ok: false, text: 'The stored request is not valid any more.' };
+    }
+    const result = await runTool(def, args, { ...ctx, approved: p.id });
+    return { ok: !result.isError, text: result.content.map((c) => (c.type === 'text' ? c.text : '')).join('\n') };
+  };
+  app.use(createWebRouter({ config, store: d.store, clients: d.clients, provider: d.provider, log, wa: d.wa, messages: d.messages, ...(d.approvals ? { approvals: d.approvals, runApproved } : {}) }));
 
   app.use((_req, res) => {
     res.status(404).type('text/plain').send('Not found');
@@ -258,7 +275,11 @@ export function loggablePath(originalUrl: string): string {
   }
   path = segments.join('/') || '/';
   if (!path.startsWith('/')) path = `/${path}`;
-  return path.replace(/^\/+link\/+[^/]+/i, '/link/:token').replace(/^\/+upload\/+[^/]+/i, '/upload/:token').slice(0, 200);
+  return path
+    .replace(/^\/+link\/+[^/]+/i, '/link/:token')
+    .replace(/^\/+upload\/+[^/]+/i, '/upload/:token')
+    .replace(/^\/+approve\/+[^/]+/i, '/approve/:token')
+    .slice(0, 200);
 }
 
 function requestLogger(log: Logger) {

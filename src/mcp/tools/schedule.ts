@@ -5,7 +5,8 @@
 import * as z from 'zod';
 import { defineTool, errorResult, jsonResult, ToolInputError, type ToolContext } from '../registry.js';
 import { chatParam, resolveChat } from './common.js';
-import { placeholderIn } from './send.js';
+import { HOLD_NOTE, placeholderIn } from './send.js';
+import { holdIfNew } from './guard.js';
 import { localTime, parseSendAt, type ScheduledMessage, type ScheduledStore } from '../../schedule/scheduled.js';
 
 function store(ctx: ToolContext): ScheduledStore {
@@ -31,7 +32,7 @@ export const scheduleSendTool = defineTool({
   description:
     'Sends a text message later, at send_at, from the server itself: no chat needs to be open, and it survives restarts. Use it for "send it tomorrow at 8:30". ' +
     'Same rule as sending now: unless the user dictated the exact words, show them the text, the recipient and the time first, and schedule only once they agree. ' +
-    "If WhatsApp is disconnected at that time the server keeps trying for 6 hours; if it cannot send, it says so in the user's own chat. whatsapp_list_scheduled shows what is waiting, whatsapp_cancel_scheduled cancels.",
+    "If WhatsApp is disconnected at that time the server keeps trying for 6 hours; if it cannot send, it says so in the user's own chat. whatsapp_list_scheduled shows what is waiting, whatsapp_cancel_scheduled cancels." + HOLD_NOTE,
   inputSchema: {
     chat: chatParam,
     text: z.string().min(1).max(20_000),
@@ -50,6 +51,9 @@ export const scheduleSendTool = defineTool({
       return errorResult((err as Error).message);
     }
     const chat = await resolveChat(ctx, args.chat, { allowNew: true });
+    // Held when it is scheduled, not when it goes out: once approved, the server sends it at its time.
+    const held = holdIfNew(ctx, 'whatsapp_schedule_send', args, chat, { action: 'scheduled', text: args.text, sendAt });
+    if (held) return held;
     let m: ScheduledMessage;
     try {
       m = s.add({ chatId: chat.jid, chatName: chat.name, text: args.text, sendAt });

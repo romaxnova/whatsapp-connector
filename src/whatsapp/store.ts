@@ -137,6 +137,7 @@ CREATE INDEX IF NOT EXISTS wa_messages_chat_ts ON wa_messages(chat_jid, ts);
 CREATE INDEX IF NOT EXISTS wa_messages_ts ON wa_messages(ts);
 CREATE INDEX IF NOT EXISTS wa_messages_id ON wa_messages(id);
 CREATE INDEX IF NOT EXISTS wa_messages_kind_ts ON wa_messages(kind, ts);
+CREATE INDEX IF NOT EXISTS wa_messages_from_me ON wa_messages(chat_jid) WHERE from_me = 1;
 CREATE TABLE IF NOT EXISTS wa_reactions (
   chat_jid TEXT NOT NULL,
   msg_id TEXT NOT NULL,
@@ -658,6 +659,11 @@ export class MessageStore {
     return this.rawMessage(this.canonical(remoteJid), id)?.message ?? undefined;
   }
 
+  /** Whether the user's account has written in this chat (a message of theirs is in the index). */
+  wroteTo(chatJid: string): boolean {
+    return Boolean(this.db.prepare("SELECT 1 FROM wa_messages WHERE chat_jid = ? AND from_me = 1 AND kind != 'system' LIMIT 1").get(this.canonical(chatJid)));
+  }
+
   /** Keys of the latest messages received in a chat, to mark them read. */
   lastIncomingKeys(chatJid: string, n: number): { remoteJid: string; id: string; participant?: string; fromMe: false }[] {
     const j = this.canonical(chatJid);
@@ -741,12 +747,14 @@ export class MessageStore {
   /** Forgets everything (when WhatsApp is unlinked). */
   clear(): void {
     for (const t of ['wa_chats', 'wa_contacts', 'wa_lid', 'wa_groups', 'wa_messages', 'wa_reactions', 'wa_meta']) this.db.exec(`DELETE FROM ${t}`);
-    // Transcripts and photo text of those messages (MediaTextCache), when that table exists.
-    try {
-      this.db.exec('DELETE FROM media_text');
-      this.db.exec('DELETE FROM scheduled_messages');
-    } catch {
-      /* no such table yet */
+    // Transcripts and photo text of those messages (MediaTextCache), scheduled messages, first messages waiting
+    // for approval and the chats approved before, for each of those tables that exists.
+    for (const t of ['media_text', 'scheduled_messages', 'pending_approvals', 'approved_recipients']) {
+      try {
+        this.db.exec(`DELETE FROM ${t}`);
+      } catch {
+        /* no such table yet */
+      }
     }
     this.me = undefined;
   }

@@ -6,14 +6,16 @@ import * as z from 'zod';
 import { defineTool, jsonResult, textResult, ToolInputError, type ToolContext } from '../registry.js';
 import { chatParam, cursorTime, fmt, messageLine, parseWhen, phoneOrUndefined, resolveChat, sinceParam, untilParam } from './common.js';
 import { phoneOf } from '../../whatsapp/store.js';
+import { SECURITY_NOTE, THIRD_PARTY, Warnings } from './guard.js';
 
-function preview(ctx: ToolContext, jid: string, kind: string): string | undefined {
+function preview(ctx: ToolContext, jid: string, kind: string, warnings: Warnings): { last_message?: string; warning?: string[]; unknown_sender?: true } {
   const m = ctx.store.lastMessage(jid);
-  if (!m) return undefined;
+  if (!m) return {};
   const body = m.deleted ? '(deleted)' : (m.text ?? (m.media ? `[${m.kind}${m.media.filename ? ` ${m.media.filename}` : ''}]` : `[${m.kind}]`));
   const who = m.fromMe ? 'me' : kind === 'group' ? ctx.store.personName(m.sender) : '';
   const line = `${who ? `${who}: ` : ''}${body.replace(/\s+/g, ' ')}`;
-  return line.length > 120 ? `${line.slice(0, 120)}…` : line;
+  // Warning signs are looked for in the whole message, not only in the 120 characters shown.
+  return { last_message: line.length > 120 ? `${line.slice(0, 120)}…` : line, ...warnings.of(m) };
 }
 
 function linkedState(ctx: ToolContext): string {
@@ -69,7 +71,7 @@ export const listChatsTool = defineTool({
   name: 'whatsapp_list_chats',
   title: 'List WhatsApp chats and groups',
   description:
-    'Lists chats, most recent first (pinned ones on top): chat_id, name, direct or group, unread count, time and preview of the last message. Use query to find a chat by name (accents and case ignored, every word must match), kind to keep only groups or only direct chats, unread_only for what is waiting.',
+    'Lists chats, most recent first (pinned ones on top): chat_id, name, direct or group, unread count, time and preview of the last message. Use query to find a chat by name (accents and case ignored, every word must match), kind to keep only groups or only direct chats, unread_only for what is waiting.' + THIRD_PARTY,
   inputSchema: {
     query: z.string().max(100).optional().describe('Words in the contact or group name, e.g. "appart".'),
     kind: z.enum(['all', 'direct', 'group']).optional().describe('Default all.'),
@@ -98,20 +100,23 @@ export const listChatsTool = defineTool({
         note: args.query ? `No chat name contains "${args.query}". Try fewer words, or whatsapp_find_contacts for a person without a chat yet.` : 'No chats in the index yet. If WhatsApp was just linked, the history is still arriving: try again in a minute.',
       });
     }
+    const warnings = new Warnings(ctx);
+    const listed = page.map((c) => ({
+      chat_id: c.jid,
+      name: c.displayName,
+      kind: c.kind,
+      phone: phoneOrUndefined(c.jid),
+      unread: c.unread || undefined,
+      last_message_at: c.lastTs ? fmt(c.lastTs, tz) : undefined,
+      ...preview(ctx, c.jid, c.kind, warnings),
+      archived: c.archived || undefined,
+      pinned: c.pinned || undefined,
+      muted: c.mutedUntil > Date.now() / 1000 || c.mutedUntil === -1 || undefined,
+    }));
     return jsonResult({
+      ...(warnings.any ? { security_note: SECURITY_NOTE } : {}),
       total: chats.length,
-      chats: page.map((c) => ({
-        chat_id: c.jid,
-        name: c.displayName,
-        kind: c.kind,
-        phone: phoneOrUndefined(c.jid),
-        unread: c.unread || undefined,
-        last_message_at: c.lastTs ? fmt(c.lastTs, tz) : undefined,
-        last_message: preview(ctx, c.jid, c.kind),
-        archived: c.archived || undefined,
-        pinned: c.pinned || undefined,
-        muted: c.mutedUntil > Date.now() / 1000 || c.mutedUntil === -1 || undefined,
-      })),
+      chats: listed,
       next_offset: offset + limit < chats.length ? offset + limit : undefined,
     });
   },
@@ -121,7 +126,7 @@ export const readChatTool = defineTool({
   name: 'whatsapp_read_chat',
   title: 'Read a WhatsApp chat',
   description:
-    'Reads the messages of one chat or group as a transcript, oldest to newest: time, sender, text, attached files ([document "bail.pdf", 230 KB]), replies, reactions, and each message\'s id after #. By default the latest `limit` messages; `before` (a message id or a time) pages back, `since`/`after` reads forward from a date (from_start: true starts at its beginning). Files: whatsapp_get_file with the message id reads one, whatsapp_files_to_link moves it to Drive/Gmail.',
+    'Reads the messages of one chat or group as a transcript, oldest to newest: time, sender, text, attached files ([document "bail.pdf", 230 KB]), replies, reactions, and each message\'s id after #. By default the latest `limit` messages; `before` (a message id or a time) pages back, `since`/`after` reads forward from a date (from_start: true starts at its beginning). Files: whatsapp_get_file with the message id reads one, whatsapp_files_to_link moves it to Drive/Gmail.' + THIRD_PARTY,
   inputSchema: {
     chat: chatParam,
     limit: z.number().int().min(1).max(300).optional().describe('Messages to return (default 50).'),
@@ -149,7 +154,8 @@ export const readChatTool = defineTool({
       return textResult(`${header.join('\n')}\n\n${total ? 'No messages in that window.' : 'None of its messages are here yet: this chat was not in the history the phone sent when WhatsApp was linked (the phone chooses what it sends, and stops if it goes offline during the first minutes). Its new messages arrive as they are written; once there is one, whatsapp_load_older asks the phone for the ones before it, 50 at a time. To get one now, the user can send any message in the chat from the phone.'}`);
     }
     const reactions = ctx.store.reactions(chat.jid, messages.map((m) => m.id));
-    const lines = messages.map((m) => messageLine(ctx, m, { reactions: reactions.get(m.id) }));
+    const warnings = new Warnings(ctx);
+    const lines = messages.map((m) => warnings.line(messageLine(ctx, m, { reactions: reactions.get(m.id) }), m));
     const first = messages[0]!;
     const last = messages[messages.length - 1]!;
     const footer: string[] = [];
@@ -157,7 +163,7 @@ export const readChatTool = defineTool({
       if (more) footer.push(`More after this: call again with since "${new Date(last.ts * 1000).toISOString()}" and from_start: true.`);
     } else if (more) footer.push(`Older messages: call again with before "${first.id}".`);
     else if (!args.since) footer.push('This is the oldest message in the index for this chat; whatsapp_load_older asks the phone for earlier ones.');
-    return textResult(`${header.join('\n')}\n\n${lines.join('\n')}${footer.length ? `\n\n${footer.join(' ')}` : ''}`);
+    return textResult(`${header.join('\n')}\n${warnings.noteLine()}\n${lines.join('\n')}${footer.length ? `\n\n${footer.join(' ')}` : ''}`);
   },
 });
 
@@ -165,7 +171,7 @@ export const searchTool = defineTool({
   name: 'whatsapp_search_messages',
   title: 'Search WhatsApp messages',
   description:
-    'Finds messages containing words (every word must appear; accents and case ignored; file names count), newest first, across every chat or in one chat, optionally from one sender and in a time window. Without query it lists the messages of the window. Each hit shows the chat, so whatsapp_read_chat with before "<message id>" shows the conversation around it.',
+    'Finds messages containing words (every word must appear; accents and case ignored; file names count), newest first, across every chat or in one chat, optionally from one sender and in a time window. Without query it lists the messages of the window. Each hit shows the chat, so whatsapp_read_chat with before "<message id>" shows the conversation around it.' + THIRD_PARTY,
   inputSchema: {
     query: z.string().max(200).optional().describe('Words to look for, e.g. "loyer charges" or "T3 Bastille".'),
     chat: chatParam.optional(),
@@ -195,16 +201,17 @@ export const searchTool = defineTool({
     }
     const res = ctx.store.search({ query: args.query, chatJid: chat?.jid, sender, since: parseWhen(args.since, tz), until: parseWhen(args.until, tz), limit: args.limit ?? 30, offset: args.offset });
     if (!res.messages.length) return textResult(`No messages match${args.query ? ` "${args.query}"` : ''}${chat ? ` in ${chat.name}` : ''}.${res.capped ? ' Only the newest 200,000 messages were searched: narrow with since/until.' : ''}`);
-    const lines = res.messages.map((m) => messageLine(ctx, m, { withChat: !chat }));
+    const warnings = new Warnings(ctx);
+    const lines = res.messages.map((m) => warnings.line(messageLine(ctx, m, { withChat: !chat }), m));
     const next = res.more ? `\n\nMore results: offset ${(args.offset ?? 0) + res.messages.length}.` : '';
-    return textResult(`Times in ${tz}.\n${lines.join('\n')}${next}`);
+    return textResult(`Times in ${tz}.\n${warnings.noteLine()}${lines.join('\n')}${next}`);
   },
 });
 
 export const groupInfoTool = defineTool({
   name: 'whatsapp_group_info',
   title: 'WhatsApp group details',
-  description: "A group's name, description, creation date and members (name, phone number, admin), fresh from WhatsApp when connected.",
+  description: "A group's name, description, creation date and members (name, phone number, admin), fresh from WhatsApp when connected." + THIRD_PARTY,
   inputSchema: { chat: chatParam },
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   async handler(args, ctx) {
@@ -234,7 +241,7 @@ export const groupInfoTool = defineTool({
 export const findContactsTool = defineTool({
   name: 'whatsapp_find_contacts',
   title: 'Find WhatsApp contacts',
-  description: 'Finds people by name or phone number among the contacts WhatsApp synced and the people seen in chats: name, phone number, chat_id, and whether a chat exists. With a full phone number it also checks whether that number is on WhatsApp.',
+  description: 'Finds people by name or phone number among the contacts WhatsApp synced and the people seen in chats: name, phone number, chat_id, and whether a chat exists. With a full phone number it also checks whether that number is on WhatsApp.' + THIRD_PARTY,
   inputSchema: { query: z.string().min(1).max(100).describe('A name, part of one, or a phone number.') },
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   async handler(args, ctx) {

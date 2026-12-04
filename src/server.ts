@@ -2,6 +2,7 @@
  * Entry point: wires configuration, storage, the WhatsApp connection and the HTTP app together.
  */
 import { ScheduledSender, ScheduledStore } from './schedule/scheduled.js';
+import { ApprovalStore } from './security/approvals.js';
 import sharp from 'sharp';
 import { MediaTextCache } from './media/media-text.js';
 import { hideSignalSessionDumps } from './quiet-signal.js';
@@ -64,7 +65,8 @@ function main(): void {
   const wa = new WhatsAppService(auth, messages, log, { fullHistory: config.fullHistory, logLevel: config.logLevel });
   const mediaText = new MediaTextCache(db, keys);
   const scheduled = new ScheduledStore(db, keys);
-  const app = createApp({ config, log, store, clients, provider, tools: allTools, messages, wa, uploads, mediaText, scheduled });
+  const approvals = new ApprovalStore(db, keys);
+  const app = createApp({ config, log, store, clients, provider, tools: allTools, messages, wa, uploads, mediaText, scheduled, approvals });
   const server = app.listen(config.port, '0.0.0.0', (err?: Error) => {
     if (err) {
       log.error('could not start listening', { port: config.port, error: err.message });
@@ -104,6 +106,7 @@ function main(): void {
         cleanupExpired(db);
         store.pruneClients(30 * DAY_S);
         uploads.sweep();
+        approvals.purge();
         if (config.retentionDays > 0) messages.purgeBefore(Math.floor(Date.now() / 1000) - config.retentionDays * DAY_S);
         compact(db);
         logMemory();

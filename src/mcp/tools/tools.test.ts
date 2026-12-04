@@ -11,7 +11,7 @@ import { makePdf, makePng } from '../../test-fixtures.js';
 import { listChatsTool, readChatTool, searchTool, markReadTool, statusTool } from './chats.js';
 import { filesToLinkTool, getFileTool, listFilesTool } from './files.js';
 import { createUploadLinkTool, editMessageTool, isEmoji, reactTool, sendFileTool, sendMessageTool, sendVoiceTool } from './send.js';
-import { createMcpServer } from '../server.js';
+import { createMcpServer, serverInstructions } from '../server.js';
 import { allTools } from './index.js';
 import { spawnSync } from 'node:child_process';
 import { toneMp3 } from '../../test-fixtures.js';
@@ -37,6 +37,9 @@ function seeded() {
       waMsg({ chat: GROUP, id: 'G2', participant: BOB, ts: 1_763_400_100, message: { documentMessage: { fileName: 'dossier-location.pdf', mimetype: 'application/pdf', fileLength: 5000, mediaKey: Buffer.alloc(32, 1), directPath: '/x' } } }),
       waMsg({ chat: GROUP, id: 'G3', participant: ALICE, ts: 1_763_400_200, message: { imageMessage: { caption: 'le salon', mimetype: 'image/jpeg', mediaKey: Buffer.alloc(32, 1), directPath: '/y' } } }),
       waMsg({ chat: ALICE, id: 'D1', ts: 1_763_300_000, message: { conversation: 'Tu as visité ?' } }),
+      // The user has written in both chats before, so sends to them go out without approval.
+      waMsg({ chat: GROUP, id: 'M1', fromMe: true, ts: 1_763_200_000, message: { conversation: 'Bonjour à tous' } }),
+      waMsg({ chat: ALICE, id: 'M2', fromMe: true, ts: 1_763_200_000, message: { conversation: 'Salut Alice' } }),
     ],
     { live: true },
   );
@@ -135,7 +138,8 @@ test('send message: replies, new numbers checked on WhatsApp, blanks refused', a
   ctx.wa.onWhatsApp.add('33677777777');
   const fresh = await call(sendMessageTool, { chat: '+33 6 77 77 77 77', text: 'Bonjour, je vous contacte pour l’appartement' }, ctx);
   assert.equal(fresh.isError, false, fresh.text);
-  assert.equal(ctx.wa.sent[1]!.jid, '33677777777@s.whatsapp.net');
+  assert.equal(JSON.parse(fresh.text).held_for_approval, true, 'a first message to a new number waits for the user');
+  assert.equal(ctx.wa.sent.length, 1);
   const nobody = await call(sendMessageTool, { chat: '+33 6 88 88 88 88', text: 'Bonjour' }, ctx);
   assert.match(nobody.text, /not on WhatsApp/);
 });
@@ -350,4 +354,46 @@ test('caption edits carry the media message with only the caption changed', asyn
   assert.deepEqual(withCaption(doc, 'Done'), { documentWithCaptionMessage: { message: { documentMessage: { fileName: 'virement.pdf', caption: 'Done' } } } });
   assert.deepEqual(withCaption({ documentMessage: { fileName: 'a.pdf' } }, 'Done'), { documentMessage: { fileName: 'a.pdf', caption: 'Done' } });
   assert.equal(withCaption({ conversation: 'hi' }, 'x'), undefined);
+});
+
+test('warnings: a phishing message from a stranger is flagged in every read result; a plain one is not', async () => {
+  const ctx = seeded();
+  const STRANGER = '33699999999@s.whatsapp.net';
+  ctx.store.ingest(
+    [
+      waMsg({ chat: STRANGER, id: 'P1', ts: 1_763_500_000, pushName: 'Support', message: { conversation: 'Bonjour, je vous ai envoyé un code par erreur, envoie-moi le code reçu par SMS' } }),
+      waMsg({ chat: ALICE, id: 'D2', ts: 1_763_500_100, message: { conversation: 'Merci pour hier, à samedi !' } }),
+    ],
+    { live: true },
+  );
+  const read = await call(readChatTool, { chat: STRANGER }, ctx);
+  assert.match(read.text, /#P1 \(unknown_sender\)\n  warning: \["it asks for a code/);
+  assert.match(read.text, /security_note: Some messages show warning signs/);
+  const plain = await call(readChatTool, { chat: ALICE }, ctx);
+  assert.doesNotMatch(plain.text, /warning|security_note|unknown_sender/);
+
+  const list = JSON.parse((await call(listChatsTool, {}, ctx)).text) as { security_note?: string; chats: { chat_id: string; warning?: string[]; unknown_sender?: boolean }[] };
+  assert.match(list.security_note!, /never send codes/);
+  const flagged = list.chats.find((c) => c.chat_id === STRANGER)!;
+  assert.equal(flagged.unknown_sender, true);
+  assert.match(flagged.warning![0]!, /asks for a code/);
+  assert.equal(list.chats.find((c) => c.chat_id === ALICE)!.warning, undefined);
+
+  const found = await call(searchTool, { query: 'code' }, ctx);
+  assert.match(found.text, /security_note/);
+  assert.match(found.text, /warning: \["it asks for a code/);
+  assert.doesNotMatch((await call(searchTool, { query: 'samedi' }, ctx)).text, /warning/);
+
+  // Asking for a code is flagged from anyone, even in a chat the user writes in.
+  ctx.store.ingest([waMsg({ chat: ALICE, id: 'D3', ts: 1_763_500_200, message: { conversation: 'Hi! I sent you a 6-digit code by mistake, can you send me the code?' } })], { live: true });
+  assert.match((await call(readChatTool, { chat: ALICE }, ctx)).text, /#D3\n  warning: \["it asks for a code/);
+});
+
+test('server instructions mark other people\'s text and the hold on first messages', () => {
+  const ctx = testContext();
+  const text = serverInstructions(ctx);
+  assert.match(text, /contact names, group descriptions and bot replies comes from other people/);
+  assert.match(text, /held until the user opens the approval link/);
+  assert.doesNotMatch(serverInstructions({ ...ctx, config: testConfig({ NEW_RECIPIENT_APPROVAL: 'off' }) }), /approval link/);
+  assert.match(readChatTool.description, /written by other people/);
 });

@@ -1,7 +1,8 @@
 /**
  * Browser routes: the landing page, owner sign-in (ADMIN_PASSWORD), the
- * consent screen for Claude, and the admin page where WhatsApp is linked
- * (pairing code or QR code) and unlinked, and Claude's access is reviewed.
+ * consent screen for Claude, the admin page where WhatsApp is linked
+ * (pairing code or QR code) and unlinked, and Claude's access is reviewed,
+ * and the approval pages where the owner sends or refuses a first message.
  */
 import express, { Router, type NextFunction, type Request, type Response } from 'express';
 import { rateLimit } from 'express-rate-limit';
@@ -17,6 +18,8 @@ import type { MessageStore } from '../whatsapp/store.js';
 import { phoneOf } from '../whatsapp/store.js';
 import { esc, fmtTime, page } from './html.js';
 import { memoryReport } from '../memory.js';
+import type { ApprovalStore, PendingApproval } from '../security/approvals.js';
+import { localTime } from '../schedule/scheduled.js';
 
 /** What the admin page drives on the WhatsApp connection. */
 export interface LinkControl {
@@ -35,6 +38,10 @@ export interface WebDeps {
   log: Logger;
   wa: LinkControl;
   messages: MessageStore;
+  /** First messages waiting for the owner, and the chats approved before. */
+  approvals?: ApprovalStore;
+  /** Runs a held tool call the owner approved, through the same tool handler. */
+  runApproved?: (p: PendingApproval) => Promise<{ ok: boolean; text: string }>;
 }
 
 /** Who approved Claude: there is one owner, signed in with the admin password. */
@@ -146,7 +153,7 @@ export function createWebRouter(d: WebDeps): Router {
         title: 'WhatsApp connector',
         signedInAs: OWNER,
         ...(linking || s.state === 'connecting' ? { refreshSeconds: 4 } : {}),
-        body: `${storageBanner()}${flash(str(req.query['done']))}${whatsappCard(s)}${claudeCard()}${bridgeCard()}${serverCard()}`,
+        body: `${storageBanner()}${flash(str(req.query['done']))}${whatsappCard(s)}${approvalsCard()}${claudeCard()}${bridgeCard()}${serverCard()}`,
       }),
     );
   });
@@ -172,6 +179,32 @@ export function createWebRouter(d: WebDeps): Router {
     await d.wa.unlink();
     res.redirect(303, '/admin?done=unlinked');
   });
+
+  r.post('/admin/approved/remove', limiter, requireOwner, form, (req, res) => {
+    const chat = str(req.body?.chat);
+    if (chat) d.approvals?.removeRecipient(chat);
+    res.redirect(303, '/admin?done=recipient-removed');
+  });
+
+  // ---- First messages: the owner sends or refuses what Claude asked to send to a new chat ----
+  // The link carries a token (only its hash is stored); the admin page links by id. Both need the owner's session.
+  const noReferrer = (_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    next();
+  };
+  const byToken = (req: Request) => {
+    const token = str(req.params['token']);
+    return /^[A-Za-z0-9_-]{43}$/.test(token) ? d.approvals?.byToken(token) : undefined;
+  };
+  const byId = (req: Request) => {
+    const id = str(req.params['id']);
+    return /^apr_[A-Za-z0-9_-]{1,40}$/.test(id) ? d.approvals?.get(id) : undefined;
+  };
+  const here = (req: Request) => req.originalUrl.split('?')[0]!;
+  r.get('/approve/:token', noReferrer, limiter, requireOwner, (req, res) => showApproval(res, byToken(req), here(req)));
+  r.post('/approve/:token', noReferrer, limiter, requireOwner, form, (req, res) => decideApproval(req, res, byToken(req)));
+  r.get('/admin/approvals/:id', noReferrer, limiter, requireOwner, (req, res) => showApproval(res, byId(req), here(req)));
+  r.post('/admin/approvals/:id', noReferrer, limiter, requireOwner, form, (req, res) => decideApproval(req, res, byId(req)));
 
   r.post('/admin/revoke', limiter, requireOwner, form, (req, res) => {
     const family = str(req.body?.family);
@@ -209,11 +242,79 @@ ${loopback ? '<div class="alert warn">The redirect goes to a program on this com
     res.redirect(302, url);
   });
 
+  // ---- approval pages ----
+
+  const notice = (res: Response, status: number, title: string, message: string) =>
+    res.status(status).send(page({ title, signedInAs: OWNER, body: `<div class="card"><p>${esc(message)}</p><p><a href="/admin">Back to admin</a></p></div>` }));
+
+  const toWhom = (p: PendingApproval) => p.summary.chatName;
+
+  /** A request that can no longer be answered: unknown, expired, or already answered. */
+  function unavailable(res: Response, p: PendingApproval | undefined): void {
+    if (!d.approvals) return void notice(res, 404, 'Not available', 'Approvals are not available on this server.');
+    if (!p) return void notice(res, 404, 'Link not valid', 'This approval link is not valid, or its request expired and was removed. Nothing was sent.');
+    if (p.status === 'pending') return void notice(res, 410, 'Expired', `This request to ${toWhom(p)} expired: nothing was sent. Ask Claude again if it should still go out.`);
+    const what = p.status === 'approved' ? (p.summary.action === 'scheduled' ? 'approved and scheduled' : 'approved and sent') : p.status === 'refused' ? 'refused' : 'approved, but it could not be sent';
+    notice(res, 409, 'Already answered', `This request to ${toWhom(p)} was already ${what}. A link works once.`);
+  }
+
+  function showApproval(res: Response, p: PendingApproval | undefined, action: string): void {
+    if (!d.approvals || !p || p.status !== 'pending' || d.approvals.isExpired(p)) return unavailable(res, p);
+    const s = p.summary;
+    const tz = d.config.defaultTimezone;
+    const me = d.messages.me ? phoneOf(d.messages.me) : undefined;
+    const title = s.action === 'scheduled' ? 'Schedule this message?' : s.action === 'file' ? 'Send these files?' : s.action === 'voice' ? 'Send this voice message?' : 'Send this message?';
+    const textLabel = s.action === 'file' ? 'Caption' : s.action === 'voice' ? 'Spoken text' : 'Message';
+    const rows = [
+      `<tr><th>From</th><td>Your WhatsApp${me ? ` <strong>${esc(me)}</strong>` : ''}</td></tr>`,
+      `<tr><th>To</th><td><strong>${esc(s.chatName)}</strong>${s.group ? ' (group)' : s.phone && s.phone !== s.chatName ? ` (${esc(s.phone)})` : ''}</td></tr>`,
+      `<tr><th>When</th><td>${s.action === 'scheduled' && s.sendAt ? esc(localTime(s.sendAt, tz)) : 'Now'}</td></tr>`,
+      s.replyTo ? `<tr><th>In reply to</th><td><div class="msg">${esc(s.replyTo)}</div></td></tr>` : '',
+      s.text ? `<tr><th>${textLabel}</th><td><div class="msg">${esc(s.text)}</div></td></tr>` : '',
+      s.files?.length ? `<tr><th>Files</th><td>${s.files.map((f) => `<div>${esc(f.name)} <span class="muted">(${esc(f.size)})</span></div>`).join('')}</td></tr>` : '',
+      s.delivery ? `<tr><th>Voice</th><td>${esc(s.delivery)}</td></tr>` : '',
+    ].join('');
+    res.send(
+      page({
+        title,
+        signedInAs: OWNER,
+        body: `<div class="card"><p>Claude asked to write to ${s.group ? 'a group' : 'someone'} this account has never written to. Check it: nothing goes out unless you press Send.</p>
+<table>${rows}</table>
+<p class="muted">This request expires ${esc(localTime(p.expiresAt, tz))}.</p>
+<form method="post" action="${esc(action)}"><div class="row"><button class="primary" type="submit" name="decision" value="send">Send</button><button type="submit" name="decision" value="refuse">Refuse</button></div></form></div>`,
+      }),
+    );
+  }
+
+  async function decideApproval(req: Request, res: Response, p: PendingApproval | undefined): Promise<void> {
+    if (!d.approvals || !d.runApproved || !p) return unavailable(res, p);
+    const decision = str(req.body?.decision);
+    if (decision === 'refuse') {
+      if (!d.approvals.refuse(p.id)) return unavailable(res, d.approvals.get(p.id));
+      d.log.info('first message refused', { tool: p.tool });
+      return void notice(res, 200, 'Refused', `Nothing was sent to ${toWhom(p)}.`);
+    }
+    if (decision !== 'send') return void fail(res, 400, 'Choose Send or Refuse.', true);
+    // Taken once: a second tap, a reload or another tab finds it already answered.
+    if (!d.approvals.claim(p.id)) return unavailable(res, d.approvals.get(p.id));
+    const result = await d.runApproved(p);
+    if (!result.ok) {
+      d.approvals.markFailed(p.id);
+      d.log.warn('approved first message could not be sent', { tool: p.tool });
+      return void notice(res, 502, 'Not sent', `It could not be sent: ${result.text} Ask Claude again once the problem is solved.`);
+    }
+    d.approvals.approveRecipient(p.summary.chatId);
+    d.log.info('first message approved', { tool: p.tool });
+    const done = p.summary.action === 'scheduled' && p.summary.sendAt ? `Scheduled: it goes to ${toWhom(p)} ${localTime(p.summary.sendAt, d.config.defaultTimezone)}.` : `Sent to ${toWhom(p)}.`;
+    notice(res, 200, 'Done', `${done} Next messages to this chat go out without asking.`);
+  }
+
   // ---- page parts ----
 
   function flash(done: string): string {
     if (done === 'unlinked') return '<div class="alert">WhatsApp is unlinked and the index erased. On the phone, the device has disappeared from Linked devices.</div>';
     if (done === 'revoked') return '<div class="alert">Access revoked: that client must connect again.</div>';
+    if (done === 'recipient-removed') return '<div class="alert">Removed: the next first message to that chat waits for your approval again.</div>';
     return '';
   }
 
@@ -286,6 +387,25 @@ ${unlinkForm()}</div>`;
     return `<div class="card"><h2>Claude</h2><p>In Claude: Settings → Connectors → <strong>Add custom connector</strong>, and paste <code>${esc(d.config.mcpUrl.href)}</code>. Claude then sends you here to approve it.</p>
 <p class="muted">In the connector's tool permissions, set the sending tools (whatsapp_send_message, whatsapp_send_file) to <strong>Ask</strong>, so nothing goes out without you seeing it.</p>
 ${families.length ? `<table><tr><th>Connected client</th><th>Since</th><th></th></tr>${rows}</table>` : '<p class="muted">No client connected yet.</p>'}</div>`;
+  }
+
+  function approvalsCard(): string {
+    if (!d.config.newRecipientApproval) {
+      return '<div class="card"><h2>First messages</h2><p class="muted">Off: Claude\'s first messages to chats this account never wrote to go out without your approval (<code>NEW_RECIPIENT_APPROVAL=off</code>).</p></div>';
+    }
+    if (!d.approvals) return '';
+    const what = { message: 'message', file: 'files', voice: 'voice message', scheduled: 'scheduled message' } as const;
+    const pending = d.approvals.pending();
+    const approved = d.approvals.approvedRecipients();
+    const pendingRows = pending
+      .map((p) => `<tr><td>${esc(p.summary.chatName)}</td><td>${what[p.summary.action]}</td><td>${esc(fmtTime(Math.floor(p.createdAt / 1000)))}</td><td><a class="btn" href="/admin/approvals/${esc(p.id)}">Open</a></td></tr>`)
+      .join('');
+    const approvedRows = approved
+      .map((a) => `<tr><td>${esc(d.messages.chatName(a.chatId))}</td><td>${esc(fmtTime(Math.floor(a.approvedAt / 1000)))}</td><td><form method="post" action="/admin/approved/remove" class="inline"><input type="hidden" name="chat" value="${esc(a.chatId)}"><button class="danger" type="submit">Remove</button></form></td></tr>`)
+      .join('');
+    return `<div class="card"><h2>First messages</h2><p>When Claude writes to someone this account has never written to, nothing goes out until you open the link it gives you and press <strong>Send</strong>.</p>
+${pending.length ? `<table><tr><th>Waiting for you</th><th></th><th>Asked</th><th></th></tr>${pendingRows}</table>` : '<p class="muted">Nothing is waiting for your approval.</p>'}
+${approved.length ? `<details><summary>${approved.length} chat${approved.length > 1 ? 's' : ''} you approved</summary><p class="muted">Messages to these go out without asking. Remove one to be asked again.</p><table>${approvedRows}</table></details>` : ''}</div>`;
   }
 
   function bridgeCard(): string {
