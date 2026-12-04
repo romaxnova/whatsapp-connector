@@ -50,6 +50,7 @@ footer{margin-top:40px;padding-top:12px;border-top:1px solid var(--border)}
 ol li{margin:6px 0}
 .code{font:700 2rem/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.12em;padding:10px 0}
 .qr{background:#fff;padding:12px;border-radius:8px;display:inline-block}
+.msg{white-space:pre-wrap;overflow-wrap:anywhere}
 `;
 
 function footerFor(sourceUrl: string): string {

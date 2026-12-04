@@ -17,6 +17,7 @@ import { humanSize, MAX_IMAGE_BYTES, readFileContent } from '../extract/readable
 import { sniffMime, VIEWABLE_IMAGE_TYPES } from '../file-types.js';
 import { shrinkImage } from '../image.js';
 import { BridgeError, checkPeerLink, pushToLink } from '../../bridge.js';
+import { SECURITY_NOTE, THIRD_PARTY, Warnings } from './guard.js';
 
 /** Largest file fetched from WhatsApp through this connector. */
 export const MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024;
@@ -58,7 +59,7 @@ export const listFilesTool = defineTool({
   name: 'whatsapp_list_files',
   title: 'Browse files shared on WhatsApp',
   description:
-    'Lists files shared in chats and groups, newest first: documents (PDF, Word, Excel…), photos, videos, audio and voice notes, with chat, sender, time, name, size, caption and the message_id that whatsapp_get_file (read it) and whatsapp_files_to_link (move it to Drive or Gmail) take. Filter by chat, type, words in the file name or caption, and time.',
+    'Lists files shared in chats and groups, newest first: documents (PDF, Word, Excel…), photos, videos, audio and voice notes, with chat, sender, time, name, size, caption and the message_id that whatsapp_get_file (read it) and whatsapp_files_to_link (move it to Drive or Gmail) take. Filter by chat, type, words in the file name or caption, and time.' + THIRD_PARTY,
   inputSchema: {
     chat: chatParam.optional(),
     type: z.enum(['all', ...FILE_TYPES]).optional().describe('Default all (stickers excluded).'),
@@ -75,22 +76,26 @@ export const listFilesTool = defineTool({
     const kinds: readonly MessageKind[] = !args.type || args.type === 'all' ? MEDIA_KINDS.filter((k) => k !== 'sticker') : [args.type];
     const res = ctx.store.search({ query: args.query, chatJid: chat?.jid, kinds, since: parseWhen(args.since, tz), until: parseWhen(args.until, tz), limit: args.limit ?? 30, offset: args.offset });
     if (!res.messages.length) return jsonResult({ count: 0, note: `No ${args.type && args.type !== 'all' ? args.type : 'file'}s${chat ? ` in ${chat.name}` : ''}${args.query ? ` matching "${args.query}"` : ''}.` });
+    const warnings = new Warnings(ctx);
+    const files = res.messages.map((m) => ({
+      message_id: m.id,
+      chat: chat ? undefined : ctx.store.chatName(m.chatJid),
+      chat_id: chat ? undefined : m.chatJid,
+      from: m.fromMe ? 'me' : ctx.store.personName(m.sender),
+      at: fmt(m.ts, tz),
+      type: m.kind,
+      name: fileName(m),
+      mime_type: m.media?.mimetype,
+      size: m.media?.size ? humanSize(m.media.size) : undefined,
+      pages: m.media?.pages,
+      seconds: m.media?.seconds,
+      caption: m.text,
+      ...warnings.of(m),
+    }));
     return jsonResult({
+      ...(warnings.any ? { security_note: SECURITY_NOTE } : {}),
       timezone: tz,
-      files: res.messages.map((m) => ({
-        message_id: m.id,
-        chat: chat ? undefined : ctx.store.chatName(m.chatJid),
-        chat_id: chat ? undefined : m.chatJid,
-        from: m.fromMe ? 'me' : ctx.store.personName(m.sender),
-        at: fmt(m.ts, tz),
-        type: m.kind,
-        name: fileName(m),
-        mime_type: m.media?.mimetype,
-        size: m.media?.size ? humanSize(m.media.size) : undefined,
-        pages: m.media?.pages,
-        seconds: m.media?.seconds,
-        caption: m.text,
-      })),
+      files,
       next_offset: res.more ? (args.offset ?? 0) + res.messages.length : undefined,
     });
   },
@@ -100,7 +105,7 @@ export const getFileTool = defineTool({
   name: 'whatsapp_get_file',
   title: 'Read a file from WhatsApp',
   description:
-    'Fetches the file of a message and returns its content: PDFs as text page by page, Word as Markdown, Excel as CSV, PowerPoint as text, text files as they are, photos as an image you can look at (scaled down to fit) with the text read from them (OCR), voice notes, audio and short videos as a transcript. Long text is paged with offset/max_chars, PDFs also by page number (pages). Scanned PDFs are read by OCR, a few pages per call. Documents, transcripts and photo text are worked out once and remembered, so reading on is fast.',
+    'Fetches the file of a message and returns its content: PDFs as text page by page, Word as Markdown, Excel as CSV, PowerPoint as text, text files as they are, photos as an image you can look at (scaled down to fit) with the text read from them (OCR), voice notes, audio and short videos as a transcript. Long text is paged with offset/max_chars, PDFs also by page number (pages). Scanned PDFs are read by OCR, a few pages per call. Documents, transcripts and photo text are worked out once and remembered, so reading on is fast.' + THIRD_PARTY,
   inputSchema: {
     message_id: z.string().min(4).max(128).describe('The message id (after # in whatsapp_read_chat, or message_id from whatsapp_list_files).'),
     chat: chatParam.optional().describe('Only needed when the same id exists in two chats.'),
@@ -113,10 +118,14 @@ export const getFileTool = defineTool({
   async handler(args, ctx) {
     const { msg, raw } = await mediaMessage(ctx, args.message_id, args.chat);
     const name = fileName(msg);
+    // Warning signs in the caption of a file someone else sent, under the header.
+    const warnings = new Warnings(ctx);
+    const flags = warnings.of(msg);
+    const flagged = `${flags.unknown_sender ? '\nunknown_sender: true' : ''}${flags.warning ? `\nwarning: ${JSON.stringify(flags.warning)}\nsecurity_note: ${SECURITY_NOTE}` : ''}`;
     // A document read before is answered from its remembered text, without downloading it again.
     let fetched: Buffer | undefined;
     if (msg.kind === 'document') {
-      const head = `${name} (${msg.media?.size ? humanSize(msg.media.size) : 'size unknown'}, ${msg.media?.mimetype ?? 'unknown type'}) from ${msg.fromMe ? 'me' : ctx.store.personName(msg.sender)} in ${ctx.store.chatName(msg.chatJid)}, ${fmt(msg.ts, ctx.config.defaultTimezone)}${msg.text ? `\nCaption: ${msg.text}` : ''}`;
+      const head = `${name} (${msg.media?.size ? humanSize(msg.media.size) : 'size unknown'}, ${msg.media?.mimetype ?? 'unknown type'}) from ${msg.fromMe ? 'me' : ctx.store.personName(msg.sender)} in ${ctx.store.chatName(msg.chatJid)}, ${fmt(msg.ts, ctx.config.defaultTimezone)}${msg.text ? `\nCaption: ${msg.text}` : ''}${flagged}`;
       const doc = await readDocument({
         ref: `${msg.chatJid}:${msg.id}`,
         mimeType: msg.media?.mimetype,
@@ -133,7 +142,7 @@ export const getFileTool = defineTool({
       // An image sent as a document: shown below like a photo, with its text.
     }
     const data = fetched ?? (await downloadFile(ctx, raw, msg));
-    const header = `${name} (${humanSize(data.length)}, ${msg.media?.mimetype ?? 'unknown type'}) from ${msg.fromMe ? 'me' : ctx.store.personName(msg.sender)} in ${ctx.store.chatName(msg.chatJid)}, ${fmt(msg.ts, ctx.config.defaultTimezone)}${msg.text ? `\nCaption: ${msg.text}` : ''}`;
+    const header = `${name} (${humanSize(data.length)}, ${msg.media?.mimetype ?? 'unknown type'}) from ${msg.fromMe ? 'me' : ctx.store.personName(msg.sender)} in ${ctx.store.chatName(msg.chatJid)}, ${fmt(msg.ts, ctx.config.defaultTimezone)}${msg.text ? `\nCaption: ${msg.text}` : ''}${flagged}`;
 
     const sniffed = sniffMime(data);
     if (sniffed?.startsWith('image/') || msg.kind === 'image' || msg.kind === 'sticker') {
