@@ -5,6 +5,7 @@
  */
 import type { ScheduledStore } from './schedule/scheduled.js';
 import type { ApprovalStore, PendingApproval, RiskWindow } from './security/approvals.js';
+import type { LookupLimits } from './security/lookup-limits.js';
 import type { MediaTextCache } from './media/media-text.js';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { rateLimit } from 'express-rate-limit';
@@ -50,6 +51,8 @@ export interface AppDeps {
   approvals?: ApprovalStore;
   /** Set while a risky message was read recently: first messages to new chats are held only then. */
   recentRisk?: RiskWindow;
+  /** Daily allowance of number lookups; without it, lookups are refused. */
+  lookups?: LookupLimits;
 }
 
 export function createApp(d: AppDeps): Express {
@@ -81,7 +84,7 @@ export function createApp(d: AppDeps): Express {
 
   // ---- MCP endpoint ----
   const uploads = d.uploads ?? new UploadStore();
-  const ctx: ToolContext = { config, log, uploads, store: d.messages, wa: d.wa, ...(d.fetchImpl ? { fetchImpl: d.fetchImpl } : {}), ...(d.mediaText ? { mediaText: d.mediaText } : {}), ...(d.scheduled ? { scheduled: d.scheduled } : {}), ...(d.approvals ? { approvals: d.approvals } : {}), ...(d.recentRisk ? { recentRisk: d.recentRisk } : {}) };
+  const ctx: ToolContext = { config, log, uploads, store: d.messages, wa: d.wa, ...(d.fetchImpl ? { fetchImpl: d.fetchImpl } : {}), ...(d.mediaText ? { mediaText: d.mediaText } : {}), ...(d.scheduled ? { scheduled: d.scheduled } : {}), ...(d.approvals ? { approvals: d.approvals } : {}), ...(d.recentRisk ? { recentRisk: d.recentRisk } : {}), ...(d.lookups ? { lookups: d.lookups } : {}) };
   const mcp = express.Router();
   mcp.use(rateLimit({ windowMs: 60 * 1000, limit: 300, standardHeaders: true, legacyHeaders: false }));
   if (config.anthropicIpLock) mcp.use(ipAllowlist(config.anthropicIpRanges, log));

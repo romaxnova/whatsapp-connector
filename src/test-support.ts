@@ -12,7 +12,9 @@ import { runTool } from './mcp/server.js';
 import { UploadStore } from './uploads.js';
 import { MessageStore } from './whatsapp/store.js';
 import { ApprovalStore, RiskWindow } from './security/approvals.js';
-import type { LinkState, OutgoingFile, WhatsAppPort } from './whatsapp/client.js';
+import { WhatsAppUnavailable, type LinkState, type OutgoingFile, type WhatsAppPort } from './whatsapp/client.js';
+import { LookupLimits } from './security/lookup-limits.js';
+import type { NumberProfile } from './whatsapp/lookup.js';
 
 export const TEST_KEY = Buffer.alloc(32, 7);
 export const ME = '33600000000@s.whatsapp.net';
@@ -84,6 +86,14 @@ export class FakeWhatsApp implements WhatsAppPort {
   async lookupNumbers(phones: string[]): Promise<{ phone: string; jid?: string }[]> {
     return phones.map((p) => ({ phone: p, ...(this.onWhatsApp.has(p) ? { jid: `${p}@s.whatsapp.net` } : {}) }));
   }
+  /** What numberProfile answers per number (digits); any other number has no WhatsApp. */
+  profiles = new Map<string, NumberProfile>();
+  lookedUp: string[] = [];
+  async numberProfile(phone: string): Promise<NumberProfile> {
+    if (this.state.state !== 'open') throw new WhatsAppUnavailable('WhatsApp is not linked to this connector.');
+    this.lookedUp.push(phone);
+    return this.profiles.get(phone) ?? { phone, onWhatsApp: false };
+  }
   async beginLink(): Promise<void> {}
   cancelLink(): void {}
   async unlink(): Promise<void> {}
@@ -93,7 +103,8 @@ export function testContext(overrides: Partial<ToolContext> = {}): ToolContext &
   const db = openDatabase(':memory:');
   const store = new MessageStore(db, [TEST_KEY]);
   store.setMe(ME);
-  return { config: testConfig(), log: silentLogger, uploads: new UploadStore(), store, wa: new FakeWhatsApp(), approvals: new ApprovalStore(db, [TEST_KEY]), recentRisk: new RiskWindow(), ...overrides } as ToolContext & { wa: FakeWhatsApp };
+  const lookups = new LookupLimits(db, { daily: { phone: 30 }, timeZone: 'Europe/Paris' });
+  return { config: testConfig(), log: silentLogger, uploads: new UploadStore(), store, wa: new FakeWhatsApp(), approvals: new ApprovalStore(db, [TEST_KEY]), recentRisk: new RiskWindow(), lookups, ...overrides } as ToolContext & { wa: FakeWhatsApp };
 }
 
 /** Runs a tool as the MCP server would, and returns its text. */

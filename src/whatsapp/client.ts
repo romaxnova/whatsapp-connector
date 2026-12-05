@@ -24,6 +24,7 @@ import type { Logger } from '../log.js';
 import { withoutUnfinishedPairing, type SqliteAuthState } from './auth-state.js';
 import { IngestError, type MessageStore } from './store.js';
 import { withCaption } from './content.js';
+import { lookupNumber, type NumberProfile } from './lookup.js';
 
 export type LinkState =
   | { state: 'unlinked' }
@@ -63,6 +64,8 @@ export interface WhatsAppPort {
   requestOlder(chatJid: string, oldest: { id: string; ts: number; fromMe: boolean }, count: number): Promise<void>;
   /** Which of these numbers are on WhatsApp, with their jids. */
   lookupNumbers(phones: string[]): Promise<{ phone: string; jid?: string }[]>;
+  /** What one number shows to anyone who has it (whatsapp/lookup.ts): queries only, nothing sent or kept. */
+  numberProfile(phone: string): Promise<NumberProfile>;
 }
 
 /** Baileys wants a pino-style logger; this one forwards warnings and errors to ours, without message content. */
@@ -516,6 +519,17 @@ export class WhatsAppService implements WhatsAppPort {
     });
     await sock.fetchMessageHistory(count, { remoteJid: chatJid, id: oldest.id, fromMe: oldest.fromMe }, oldest.ts);
     await arrived;
+  }
+
+  async numberProfile(phone: string): Promise<NumberProfile> {
+    const profile = await lookupNumber(this.open(), phone);
+    if (profile.cleanupError) this.log.warn('whatsapp lookup: the LID saved by the lookup could not be removed', { error: profile.cleanupError });
+    // A LID this account already knew (from a chat or a group) is reported too; nothing new is stored.
+    if (profile.jid && !profile.lid) {
+      const lid = this.store.lidForPn(profile.jid);
+      if (lid) profile.lid = lid;
+    }
+    return profile;
   }
 
   async lookupNumbers(phones: string[]): Promise<{ phone: string; jid?: string }[]> {
