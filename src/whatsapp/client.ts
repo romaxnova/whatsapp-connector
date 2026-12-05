@@ -56,6 +56,8 @@ export interface WhatsAppPort {
   editText(jid: string, key: WAMessageKey, text: string): Promise<void>;
   /** Replaces the caption of a photo, video or document the user sent (same 15 minutes). */
   editCaption(jid: string, key: WAMessageKey, original: proto.IMessage, caption: string): Promise<void>;
+  /** Deletes a message the user sent for everyone in the chat (WhatsApp allows it for about 2 days). */
+  deleteForEveryone(jid: string, key: WAMessageKey): Promise<void>;
   download(msg: WAMessage): Promise<Buffer>;
   markRead(keys: { remoteJid: string; id: string; participant?: string; fromMe: false }[]): Promise<void>;
   /** Fresh group details from WhatsApp (also stored). */
@@ -424,6 +426,11 @@ export class WhatsAppService implements WhatsAppPort {
   async editText(jid: string, key: WAMessageKey, text: string): Promise<void> {
     // The edit goes out as its own message; stored, it updates the original's text (marked edited).
     await this.send(jid, { text, edit: key });
+  }
+
+  async deleteForEveryone(jid: string, key: WAMessageKey): Promise<void> {
+    // Goes out as a revoke; stored, it marks the original deleted in the index.
+    await this.send(jid, { delete: key });
   }
 
   async editCaption(jid: string, key: WAMessageKey, original: proto.IMessage, caption: string): Promise<void> {

@@ -303,4 +303,32 @@ export const editMessageTool = defineTool({
   },
 });
 
-export const sendTools = [sendMessageTool, sendFileTool, sendVoiceTool, reactTool, editMessageTool, createUploadLinkTool, listUploadsTool];
+/** How long WhatsApp lets a sent message be deleted for everyone (it says "about 2 days"). */
+export const DELETE_WINDOW_S = 48 * 3600;
+
+export const deleteMessageTool = defineTool({
+  name: 'whatsapp_delete_message',
+  title: 'Delete a sent WhatsApp message for everyone',
+  description:
+    "Deletes a message the user sent (text, file, photo, voice note) for everyone in the chat, as WhatsApp's own \"Delete for everyone\": the others see \"This message was deleted\". It cannot be undone. WhatsApp allows it for about 2 days after sending; later, the user can only delete it for themselves on the phone. Delete only a message the user clearly pointed to; if there is any doubt which one, show it (time and text or file name) and delete once they confirm.",
+  inputSchema: {
+    chat: chatParam,
+    message_id: z.string().min(4).max(128).describe("The user's message to delete (the id after # in whatsapp_read_chat, or message_id from a send)."),
+  },
+  annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+  async handler(args, ctx) {
+    const chat = await resolveChat(ctx, args.chat);
+    const id = args.message_id.trim().replace(/^#/, '');
+    const m = ctx.store.findMessage(id, chat.jid)[0];
+    if (!m) throw new ToolInputError(`No message ${id} in ${chat.name}.`);
+    if (!m.fromMe) return errorResult("Only messages the user sent can be deleted for everyone. Someone else's message can only be deleted on the phone, for the user alone.");
+    if (m.deleted) return jsonResult({ deleted: true, note: 'It was already deleted.' });
+    const age = Math.floor(Date.now() / 1000) - m.ts;
+    if (age > DELETE_WINDOW_S) return errorResult(`It was sent ${Math.round(age / 3600)} hours ago: WhatsApp allows deleting for everyone only for about 2 days. On the phone the user can still delete it for themselves (press it → Delete → Delete for me).`);
+    await ctx.wa.deleteForEveryone(m.chatJid, { remoteJid: m.chatJid, id: m.id, fromMe: true });
+    const what = m.media?.filename ?? (m.text ?? '').slice(0, 120);
+    return jsonResult({ deleted: true, chat: chat.name, message_id: m.id, was: what || m.kind });
+  },
+});
+
+export const sendTools = [sendMessageTool, sendFileTool, sendVoiceTool, reactTool, editMessageTool, deleteMessageTool, createUploadLinkTool, listUploadsTool];

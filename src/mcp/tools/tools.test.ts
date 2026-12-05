@@ -10,7 +10,7 @@ import { openDatabase } from '../../db.js';
 import { makePdf, makePng } from '../../test-fixtures.js';
 import { listChatsTool, readChatTool, searchTool, markReadTool, statusTool } from './chats.js';
 import { filesToLinkTool, getFileTool, listFilesTool } from './files.js';
-import { createUploadLinkTool, editMessageTool, isEmoji, reactTool, sendFileTool, sendMessageTool, sendVoiceTool } from './send.js';
+import { createUploadLinkTool, deleteMessageTool, editMessageTool, isEmoji, reactTool, sendFileTool, sendMessageTool, sendVoiceTool } from './send.js';
 import { createMcpServer, serverInstructions } from '../server.js';
 import { allTools } from './index.js';
 import { spawnSync } from 'node:child_process';
@@ -596,4 +596,23 @@ test('lookup number: offered unless WHATSAPP_LOOKUP_DAILY_LIMIT is 0, and announ
   const off = { ...ctx, config: testConfig({ WHATSAPP_LOOKUP_DAILY_LIMIT: '0' }) };
   assert.ok(!listed(off).includes('whatsapp_lookup_number'));
   assert.doesNotMatch(serverInstructions(off), /whatsapp_lookup_number/);
+});
+
+test('delete: the own messages of the user sent in the last 2 days, for everyone; others and old ones are refused', async () => {
+  const ctx = seeded();
+  const now = Math.floor(Date.now() / 1000);
+  ctx.store.ingest(
+    [
+      waMsg({ chat: ALICE, id: 'KIT', fromMe: true, ts: now - 3600, message: { documentMessage: { fileName: 'mediakit.pdf', mimetype: 'application/pdf', mediaKey: Buffer.alloc(32, 1), directPath: '/k' } } }),
+      waMsg({ chat: ALICE, id: 'OLDER', fromMe: true, ts: now - 3 * 86400, message: { conversation: 'Ancien' } }),
+    ],
+    { live: true },
+  );
+  const ok = await call(deleteMessageTool, { chat: ALICE, message_id: 'KIT' }, ctx);
+  assert.equal(ok.isError, false, ok.text);
+  assert.deepEqual(ctx.wa.deletions, [{ jid: ALICE, key: { remoteJid: ALICE, id: 'KIT', fromMe: true } }]);
+  assert.match(ok.text, /mediakit\.pdf/);
+  assert.match((await call(deleteMessageTool, { chat: ALICE, message_id: 'D1' }, ctx)).text, /Only messages the user sent/);
+  assert.match((await call(deleteMessageTool, { chat: ALICE, message_id: 'OLDER' }, ctx)).text, /about 2 days/);
+  assert.equal(ctx.wa.deletions.length, 1);
 });
