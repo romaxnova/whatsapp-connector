@@ -20,6 +20,8 @@ import { UploadStore } from '../../uploads.js';
 import { uploadRouter } from '../../web/upload.js';
 import { silentLogger } from '../../log.js';
 import sharp from 'sharp';
+import { lookupNumberTool } from './lookup.js';
+import { LookupLimits } from '../../security/lookup-limits.js';
 
 const GROUP = '120363000000000001@g.us';
 const ALICE = '33611111111@s.whatsapp.net';
@@ -396,4 +398,85 @@ test('server instructions mark other people\'s text and the hold on first messag
   assert.match(text, /held until the user opens the approval link/);
   assert.doesNotMatch(serverInstructions({ ...ctx, config: testConfig({ NEW_RECIPIENT_APPROVAL: 'off' }) }), /approval link/);
   assert.match(readChatTool.description, /written by other people/);
+});
+
+test('lookup number: what the account shows, what the user\'s WhatsApp knows, and nothing sent', async () => {
+  const ctx = seeded();
+  ctx.wa.profiles.set('33611111111', {
+    phone: '33611111111',
+    onWhatsApp: true,
+    jid: ALICE,
+    lid: '123456789@lid',
+    picture: { state: 'shown', data: makePng(16, 16), mimeType: 'image/png' },
+    about: { state: 'shown', text: 'Hey there! I am using WhatsApp.', setAt: 1_763_000_000 },
+  });
+  const r = await call(lookupNumberTool, { phone: '+33 6.11.11.11.11' }, ctx);
+  assert.equal(r.isError, false, r.text);
+  const json = JSON.parse(r.result.content[0]!.type === 'text' ? r.result.content[0]!.text : '') as Record<string, unknown> & { in_your_whatsapp: Record<string, unknown> };
+  assert.equal(json.phone, '+33611111111');
+  assert.equal(json.on_whatsapp, true);
+  assert.equal(json.account, 'personal');
+  assert.equal(json.about, 'Hey there! I am using WhatsApp.');
+  assert.equal(json.about_set_at, '2025-11-13 03:13');
+  assert.equal(json.picture, 'shown below');
+  assert.equal(json.lookups_left_today, 29);
+  assert.deepEqual(json.in_your_whatsapp, { saved_as: 'Alice Martin', chat_id: ALICE, last_message_at: json.in_your_whatsapp.last_message_at, groups_in_common: ['Appartements Paris'] });
+  const image = r.result.content.find((c) => c.type === 'image') as { data: string; mimeType: string } | undefined;
+  assert.equal(image?.mimeType, 'image/jpeg');
+  assert.deepEqual(ctx.wa.lookedUp, ['33611111111']);
+  assert.equal(ctx.wa.sent.length + ctx.wa.read.length + ctx.wa.reactions.length, 0, 'nothing sent, no receipt');
+
+  // A business account, and a number without WhatsApp, after the 5 seconds.
+  const clock = { now: Date.now() };
+  ctx.lookups = new LookupLimits(openDatabase(':memory:'), { daily: { phone: 2 }, timeZone: 'Europe/Paris' }, () => clock.now);
+  ctx.wa.profiles.set('33144556677', { phone: '33144556677', onWhatsApp: true, jid: '33144556677@s.whatsapp.net', picture: { state: 'hidden' }, about: { state: 'hidden' }, business: { description: 'Agence', category: 'Real Estate', websites: ['https://agence.test'] } });
+  const biz = JSON.parse((await call(lookupNumberTool, { phone: '0033 1 44 55 66 77' }, ctx)).text) as Record<string, unknown>;
+  assert.equal(biz.account, 'business');
+  assert.deepEqual(biz.business, { description: 'Agence', category: 'Real Estate', website: ['https://agence.test'] });
+  assert.equal(biz.picture, 'hidden by their privacy settings');
+  assert.equal(biz.about, '(hidden by their privacy settings)');
+  assert.equal(biz.in_your_whatsapp, undefined);
+  clock.now += 5000;
+  const nobody = JSON.parse((await call(lookupNumberTool, { phone: '+49 151 2345 6789' }, ctx)).text) as Record<string, unknown>;
+  assert.deepEqual(nobody, { phone: '+4915123456789', on_whatsapp: false, note: nobody.note, lookups_left_today: 0 });
+});
+
+test('lookup number: national numbers refused; spacing, the daily allowance and a dropped link refuse with when to retry', async () => {
+  const ctx = seeded();
+  const clock = { now: Date.UTC(2026, 11, 5, 15, 0) };
+  ctx.lookups = new LookupLimits(openDatabase(':memory:'), { daily: { phone: 2 }, timeZone: 'Europe/Paris' }, () => clock.now);
+  const national = await call(lookupNumberTool, { phone: '06 12 34 56 78' }, ctx);
+  assert.equal(national.isError, true);
+  assert.match(national.text, /country code/);
+  assert.equal(ctx.lookups.used('phone'), 0, 'not counted');
+
+  ctx.wa.state = { state: 'unlinked' };
+  assert.match((await call(lookupNumberTool, { phone: '+33612345678' }, ctx)).text, /not linked/);
+  assert.equal(ctx.lookups.used('phone'), 0, 'a lookup that never reached WhatsApp is not counted');
+  ctx.wa.state = { state: 'open', since: Date.now() };
+
+  assert.equal((await call(lookupNumberTool, { phone: '+33612345678' }, ctx)).isError, false);
+  clock.now += 2000;
+  const soon = await call(lookupNumberTool, { phone: '+33612345679' }, ctx);
+  assert.equal(soon.isError, true);
+  assert.match(soon.text, /at least 5 seconds apart, because WhatsApp bans accounts that look up numbers in bulk\. Try again in 3 seconds/);
+  clock.now += 3000;
+  assert.equal((await call(lookupNumberTool, { phone: '+33612345679' }, ctx)).isError, false);
+  clock.now += 60_000;
+  const spent = await call(lookupNumberTool, { phone: '+33612345670' }, ctx);
+  assert.equal(spent.isError, true);
+  assert.match(spent.text, /The 2 WhatsApp number lookups of today are used up \(WHATSAPP_LOOKUP_DAILY_LIMIT\)\. The allowance renews at midnight Europe\/Paris, 2026-12-06 00:00, in 7 h 59 min/);
+  assert.deepEqual(ctx.wa.lookedUp, ['33612345678', '33612345679']);
+});
+
+test('lookup number: offered unless WHATSAPP_LOOKUP_DAILY_LIMIT is 0, and announced in the instructions', () => {
+  const ctx = testContext();
+  const listed = (c: typeof ctx) => Object.keys((createMcpServer(c, allTools) as unknown as { _registeredTools: Record<string, { annotations?: { readOnlyHint?: boolean } }> })._registeredTools);
+  assert.ok(listed(ctx).includes('whatsapp_lookup_number'));
+  assert.match(serverInstructions(ctx), /whatsapp_lookup_number checks one phone number/);
+  assert.equal(lookupNumberTool.annotations.readOnlyHint, true);
+  assert.match(lookupNumberTool.description, /bans accounts that look up many numbers/);
+  const off = { ...ctx, config: testConfig({ WHATSAPP_LOOKUP_DAILY_LIMIT: '0' }) };
+  assert.ok(!listed(off).includes('whatsapp_lookup_number'));
+  assert.doesNotMatch(serverInstructions(off), /whatsapp_lookup_number/);
 });

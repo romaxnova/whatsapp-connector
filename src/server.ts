@@ -3,6 +3,7 @@
  */
 import { ScheduledSender, ScheduledStore } from './schedule/scheduled.js';
 import { ApprovalStore } from './security/approvals.js';
+import { LookupLimits } from './security/lookup-limits.js';
 import sharp from 'sharp';
 import { MediaTextCache } from './media/media-text.js';
 import { hideSignalSessionDumps } from './quiet-signal.js';
@@ -66,7 +67,8 @@ function main(): void {
   const mediaText = new MediaTextCache(db, keys);
   const scheduled = new ScheduledStore(db, keys);
   const approvals = new ApprovalStore(db, keys);
-  const app = createApp({ config, log, store, clients, provider, tools: allTools, messages, wa, uploads, mediaText, scheduled, approvals });
+  const lookups = new LookupLimits(db, { daily: { phone: config.lookupDailyLimit }, timeZone: config.defaultTimezone });
+  const app = createApp({ config, log, store, clients, provider, tools: allTools, messages, wa, uploads, mediaText, scheduled, approvals, lookups });
   const server = app.listen(config.port, '0.0.0.0', (err?: Error) => {
     if (err) {
       log.error('could not start listening', { port: config.port, error: err.message });

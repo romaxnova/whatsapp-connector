@@ -24,6 +24,11 @@ export function serverInstructions(ctx: ToolContext): string {
         ]
       : []),
     "Files with Google (the user's G-Spot Assistant connector): WhatsApp → Drive/Gmail: G-Spot create_upload_link, then whatsapp_files_to_link with its upload_url and the message ids, then drive_save or a Gmail attachment with the returned upload_ids. Drive/Gmail → WhatsApp: whatsapp_create_upload_link, then G-Spot send_to_link with that upload_url and the file's source, then whatsapp_send_file with the link_id.",
+    ...(ctx.config.lookupDailyLimit > 0
+      ? [
+          "whatsapp_lookup_number checks one phone number the user asks about (account, profile picture, about text, business profile) without writing to it or saving it. WhatsApp bans accounts that look up numbers in bulk, so it allows a few lookups a day, 5 seconds apart: one number at a time, never a list, and when it refuses, tell the user when it can be tried again.",
+        ]
+      : []),
     'The index holds what the phone sent when WhatsApp was linked and everything since; whatsapp_load_older asks the phone for older messages of a chat. Reading here does not mark chats as read.',
     'If a tool says WhatsApp is not linked or is reconnecting, tell the user (whatsapp_status gives the admin page); do not retry in a loop.',
   ].join(' ');

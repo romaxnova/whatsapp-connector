@@ -46,6 +46,8 @@ export interface Config {
   fullHistory: boolean;
   /** A first message to a chat the account never wrote to waits for the owner's tap on an approval link (NEW_RECIPIENT_APPROVAL, on by default). */
   newRecipientApproval: boolean;
+  /** Phone numbers whatsapp_lookup_number may look up per day (WHATSAPP_LOOKUP_DAILY_LIMIT, default 30; 0 turns the tool off). */
+  lookupDailyLimit: number;
   /** Redirect URIs an OAuth client may use. Loopback entries match any port; an entry ending in "/*" any one last path segment. */
   allowedRedirectUris: string[];
   /** Hosts from which Client ID Metadata Documents may be fetched. */
@@ -233,6 +235,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     retentionDays: int(env, 'MESSAGE_RETENTION_DAYS', 0, 0, 36500),
     fullHistory: bool(env, 'FULL_HISTORY', true),
     newRecipientApproval: bool(env, 'NEW_RECIPIENT_APPROVAL', true),
+    lookupDailyLimit: int(env, 'WHATSAPP_LOOKUP_DAILY_LIMIT', 30, 0, 100),
     allowedRedirectUris: [...DEFAULT_REDIRECT_URIS, ...list(optional(env, 'EXTRA_REDIRECT_URIS', ''))],
     cimdAllowedHosts: list(optional(env, 'CIMD_ALLOWED_HOSTS', 'claude.ai').toLowerCase()),
     dcrEnabled: bool(env, 'DCR_ENABLED', true),

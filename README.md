@@ -20,6 +20,7 @@ You run your own private copy. It joins your WhatsApp as a **linked device**, li
 |---|---|
 | Read | `whatsapp_status`, `whatsapp_list_chats`, `whatsapp_read_chat`, `whatsapp_search_messages`, `whatsapp_group_info`, `whatsapp_find_contacts` |
 | Files | `whatsapp_list_files` (documents, photos, videos, voice notes across chats), `whatsapp_get_file` (PDF/Word/Excel/PowerPoint as text, photos as images), `whatsapp_files_to_link` (to G-Spot Assistant: Drive, Gmail) |
+| Look up | `whatsapp_lookup_number` (one phone number: WhatsApp or not, profile picture, about text, business profile; limited per day, see below) |
 | Write | `whatsapp_send_message`, `whatsapp_send_file`, `whatsapp_send_voice` (optional, see below), `whatsapp_create_upload_link`, `whatsapp_list_uploads`, `whatsapp_mark_read`, `whatsapp_load_older`, `whatsapp_react`, `whatsapp_edit_message` (text or a caption, within 15 minutes), `whatsapp_schedule_send`, `whatsapp_list_scheduled`, `whatsapp_cancel_scheduled` |
 
 In Claude's connector settings, set `whatsapp_send_message` and `whatsapp_send_file` to **Ask**.
@@ -95,6 +96,13 @@ To update later, redeploy the service: Railway pulls the newest image.
 ## Messages sent later
 
 "Send it to Pierre tomorrow at 8:30": `whatsapp_schedule_send` queues a text message on the server, which sends it itself at that time (read in `DEFAULT_TIMEZONE`), with no chat open and across restarts, up to 90 days ahead. Claude shows the text, recipient and time first, as for any message. `whatsapp_list_scheduled` shows what waits, `whatsapp_cancel_scheduled` cancels. If the connection is down at that time the server keeps trying for 6 hours; a message it cannot send is reported in your own chat. The text is stored encrypted, and erased with everything else when the account is unlinked or logged out.
+
+## Number lookups
+
+"Who is +33 6 12 34 56 78?": `whatsapp_lookup_number` asks WhatsApp, through your linked account, what anyone who has the number can see. It says whether the number has WhatsApp, shows the profile picture, the about text and when it was set, and, for a business account, its profile (description, category, email, website, address), as far as the person's privacy settings allow. It also says what your own WhatsApp already knows: the name you saved the number under, an existing chat, groups in common.
+
+- **Queries only.** Nothing is sent to the number (no message, read receipt or "online" presence), no chat or contact is created, and the number is not stored: only a count of today's lookups is kept.
+- **Limited on purpose.** WhatsApp restricts and bans accounts that look up many numbers. Lookups are limited to `WHATSAPP_LOOKUP_DAILY_LIMIT` a day (default 30, at most 100; `0` removes the tool), counted from midnight in `DEFAULT_TIMEZONE`, and spaced at least 5 seconds apart. Claude is told to check one number at a time, never a list; a refused lookup says when it can be tried again.
 
 ## Security
 
