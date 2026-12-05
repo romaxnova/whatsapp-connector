@@ -11,7 +11,7 @@ import type { ToolContext, ToolDefinition } from './mcp/registry.js';
 import { runTool } from './mcp/server.js';
 import { UploadStore } from './uploads.js';
 import { MessageStore } from './whatsapp/store.js';
-import { ApprovalStore } from './security/approvals.js';
+import { ApprovalStore, RiskWindow } from './security/approvals.js';
 import type { LinkState, OutgoingFile, WhatsAppPort } from './whatsapp/client.js';
 
 export const TEST_KEY = Buffer.alloc(32, 7);
@@ -93,7 +93,7 @@ export function testContext(overrides: Partial<ToolContext> = {}): ToolContext &
   const db = openDatabase(':memory:');
   const store = new MessageStore(db, [TEST_KEY]);
   store.setMe(ME);
-  return { config: testConfig(), log: silentLogger, uploads: new UploadStore(), store, wa: new FakeWhatsApp(), approvals: new ApprovalStore(db, [TEST_KEY]), ...overrides } as ToolContext & { wa: FakeWhatsApp };
+  return { config: testConfig(), log: silentLogger, uploads: new UploadStore(), store, wa: new FakeWhatsApp(), approvals: new ApprovalStore(db, [TEST_KEY]), recentRisk: new RiskWindow(), ...overrides } as ToolContext & { wa: FakeWhatsApp };
 }
 
 /** Runs a tool as the MCP server would, and returns its text. */

@@ -1,8 +1,10 @@
 /**
- * First messages wait for the owner. A send to a chat the user's account never wrote to is not
- * made: the tool call is kept here and the owner gets a link to a page behind the admin password,
- * where they tap Send or Refuse. Claude cannot approve, so a message that talks Claude into
- * writing to a stranger (prompt injection) still needs the owner's own tap.
+ * First messages wait for the owner, shortly after a risky read. While Claude read, in the last 30
+ * minutes, a message that tried to steer it or asked for a code (RecentRisk, signals.ts), a send to
+ * a chat the user's account never wrote to is not made: the tool call is kept here and the owner
+ * gets a link to a page behind the admin password, where they tap Send or Refuse. Claude cannot
+ * approve, so a message that talks Claude into writing to a stranger (prompt injection) still needs
+ * the owner's own tap. The rest of the time, first messages go out like any other.
  *
  * The call's arguments and the summary shown on the page are encrypted at rest with a key derived
  * from TOKEN_ENCRYPTION_KEY; the link's token is stored only as its SHA-256 hash. Chats the owner
@@ -12,6 +14,37 @@
 import { randomBytes } from 'node:crypto';
 import { decryptBytes, deriveKey, encryptBytes, randomToken, sha256Hex } from '../crypto.js';
 import type { Db } from '../db.js';
+import { RecentRisk } from './signals.js';
+
+/**
+ * The recent-risk window (RecentRisk, shared by the connectors), which also tells when it ends, for the
+ * admin page. One per server process, in memory only: a restart forgets it.
+ */
+export class RiskWindow extends RecentRisk {
+  private endsAtMs = 0;
+
+  constructor(
+    private readonly spanMs = 30 * 60_000,
+    private readonly clock: () => number = Date.now,
+  ) {
+    super(spanMs, clock);
+  }
+
+  override mark(): void {
+    super.mark();
+    this.endsAtMs = this.clock() + this.spanMs;
+  }
+
+  override clear(): void {
+    super.clear();
+    this.endsAtMs = 0;
+  }
+
+  /** When the current window ends (ms), or undefined when none is active. */
+  endsAt(): number | undefined {
+    return this.active() ? this.endsAtMs : undefined;
+  }
+}
 
 export type ApprovalStatus = 'pending' | 'approved' | 'refused' | 'failed';
 
