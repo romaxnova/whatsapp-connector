@@ -102,7 +102,7 @@ To update later, redeploy the service: Railway pulls the newest image.
 "Who is +33 6 12 34 56 78?": `whatsapp_lookup_number` asks WhatsApp, through your linked account, what anyone who has the number can see. It says whether the number has WhatsApp, shows the profile picture, the about text and when it was set, and, for a business account, its profile (description, category, email, website, address), as far as the person's privacy settings allow. It also says what your own WhatsApp already knows: the name you saved the number under, an existing chat, groups in common.
 
 - **Queries only.** Nothing is sent to the number (no message, read receipt or "online" presence), no chat or contact is created, and the number is not stored: only a count of today's lookups is kept.
-- **Limited on purpose.** WhatsApp restricts and bans accounts that look up many numbers. Lookups are limited to `WHATSAPP_LOOKUP_DAILY_LIMIT` a day (default 30, at most 100; `0` removes the tool), counted from midnight in `DEFAULT_TIMEZONE`, and spaced at least 5 seconds apart. Claude is told to check one number at a time, never a list; a refused lookup says when it can be tried again.
+- **Limited on purpose.** WhatsApp restricts and bans accounts that look up many numbers. Lookups are limited to `WHATSAPP_LOOKUP_DAILY_LIMIT` a day (default 30, at most 100; `0` removes the tool), counted from midnight in `DEFAULT_TIMEZONE`, and spaced at least 5 seconds apart. If WhatsApp answers that the account queries too much (`rate-overlimit`), lookups stop until the next midnight (an hour at least; kept in memory, a restart forgets it). Claude is told to check one number at a time, never a list; a refused lookup says when it can be tried again.
 
 ## Security
 

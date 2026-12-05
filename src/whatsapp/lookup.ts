@@ -51,6 +51,8 @@ export interface NumberProfile {
   businessError?: string;
   /** Set when the LID Baileys saved during the lookup could not be removed again (logged, not shown). */
   cleanupError?: string;
+  /** WhatsApp answered rate-overlimit (429) to one of the queries. */
+  rateLimited?: boolean;
 }
 
 /** WhatsApp's error code on a refused query (401 not-authorized, 404 item-not-found), if any. */
@@ -61,6 +63,11 @@ function errorCode(err: unknown): number | undefined {
   if (/not-authorized/i.test(msg)) return 401;
   if (/item-not-found/i.test(msg)) return 404;
   return undefined;
+}
+
+/** WhatsApp's answer to an account that queries too much (rate-overlimit, 429). */
+export function isRateLimited(err: unknown): boolean {
+  return errorCode(err) === 429 || /rate-overlimit/i.test(err instanceof Error ? err.message : String(err));
 }
 
 function short(err: unknown): string {
@@ -78,8 +85,16 @@ export async function downloadPicture(url: string, fetchImpl: typeof fetch = fet
   const res = await fetchImpl(u, { signal: AbortSignal.timeout(10_000), redirect: 'error' });
   if (!res.ok) throw new Error(`picture download failed (HTTP ${res.status})`);
   if (Number(res.headers.get('content-length') ?? 0) > MAX_PICTURE_BYTES) throw new Error('picture too large');
-  const data = Buffer.from(await res.arrayBuffer());
-  if (data.length > MAX_PICTURE_BYTES) throw new Error('picture too large');
+  // Read in chunks and stopped past the limit (leaving the loop cancels the download): a missing or
+  // wrong length header cannot fill memory.
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of (res.body ?? []) as AsyncIterable<Uint8Array>) {
+    size += chunk.length;
+    if (size > MAX_PICTURE_BYTES) throw new Error('picture too large');
+    chunks.push(Buffer.from(chunk));
+  }
+  const data = Buffer.concat(chunks);
   if (!data.length) throw new Error('empty picture');
   return { data, mimeType: res.headers.get('content-type')?.split(';')[0]?.trim() || 'image/jpeg' };
 }
@@ -90,6 +105,7 @@ async function picture(sock: LookupSocket, jid: string, fetchImpl: typeof fetch)
     url = await sock.profilePictureUrl(jid, 'image', 15_000);
   } catch (err) {
     const code = errorCode(err);
+    if (isRateLimited(err)) throw err;
     if (code === 401) return { state: 'hidden' };
     if (code === 404) return { state: 'none_or_hidden' };
     return { state: 'error', detail: short(err) };
@@ -112,6 +128,7 @@ async function about(sock: LookupSocket, jid: string): Promise<AboutResult> {
     const setAt = s.setAt instanceof Date && s.setAt.getTime() > 0 ? Math.floor(s.setAt.getTime() / 1000) : undefined;
     return { state: 'shown', text: s.status, ...(setAt ? { setAt } : {}) };
   } catch (err) {
+    if (isRateLimited(err)) throw err;
     return errorCode(err) === 401 ? { state: 'hidden' } : { state: 'error', detail: short(err) };
   }
 }
@@ -131,6 +148,7 @@ async function business(sock: LookupSocket, jid: string): Promise<{ business?: B
       },
     };
   } catch (err) {
+    if (isRateLimited(err)) throw err;
     // Personal accounts have no business profile: WhatsApp may say so with 404.
     return errorCode(err) === 404 ? {} : { businessError: short(err) };
   }
@@ -156,10 +174,14 @@ export async function lookupNumber(sock: LookupSocket, phone: string, opts: { fe
   let lidUser = lidBefore;
   const out: NumberProfile = { phone: digits, onWhatsApp: true, jid };
   try {
-    // One after the other, as WhatsApp's own apps do: never a burst of parallel queries.
+    // One after the other, as WhatsApp's own apps do: never a burst of parallel queries. A
+    // rate-overlimit stops the lookup there: no further query is made.
     out.picture = await picture(sock, jid, opts.fetchImpl ?? fetch);
     out.about = await about(sock, jid);
     Object.assign(out, await business(sock, jid));
+  } catch (err) {
+    if (!isRateLimited(err)) throw err;
+    out.rateLimited = true;
   } finally {
     if (pnUser && !lidBefore) {
       // Not kept: the pair Baileys saved while asking for the picture is removed again.

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { downloadPicture, lookupNumber, type LookupSocket } from './lookup.js';
+import { downloadPicture, isRateLimited, lookupNumber, type LookupSocket } from './lookup.js';
 import { makePng } from '../test-fixtures.js';
 
 const JID = '33612345678@s.whatsapp.net';
@@ -124,4 +124,42 @@ test('lookup: pictures come only from WhatsApp\'s own hosts, small enough', asyn
   const p = await lookupNumber(sock, '33612345678', { fetchImpl: counting });
   assert.equal(p.picture?.state, 'error');
   assert.equal(fetched, 0);
+});
+
+test('lookup: a rate-overlimit from WhatsApp stops the lookup at once, and still removes the saved LID', async () => {
+  const limited = fakeSock({ lidSavedByPicture: '42' });
+  (limited.sock as unknown as { fetchStatus: () => Promise<never> }).fetchStatus = async () => {
+    limited.calls.push('fetchStatus');
+    throw refused(429, 'rate-overlimit');
+  };
+  const p = await lookupNumber(limited.sock, '33612345678', { fetchImpl: fetchPng });
+  assert.equal(p.rateLimited, true);
+  assert.equal(p.about, undefined);
+  assert.equal(p.picture?.state, 'shown', 'what was read before is kept');
+  assert.ok(!limited.calls.some((c) => c.startsWith('getBusinessProfile')), 'no further query');
+  assert.equal(limited.keys.size, 0);
+
+  // On the first query: nothing is known, the error goes up for the tool to stop lookups.
+  const first = fakeSock();
+  (first.sock as unknown as { onWhatsApp: () => Promise<never> }).onWhatsApp = async () => {
+    throw refused(429, 'rate-overlimit');
+  };
+  await assert.rejects(lookupNumber(first.sock, '33612345678'), (e: unknown) => isRateLimited(e));
+  assert.equal(isRateLimited(refused(401, 'not-authorized')), false);
+});
+
+test('lookup: a picture download is cut off past the size limit, whatever the headers say', async () => {
+  let sent = 0;
+  const endless = (async () =>
+    new Response(
+      new ReadableStream<Uint8Array>({
+        pull(c) {
+          sent += 64 * 1024;
+          c.enqueue(new Uint8Array(64 * 1024));
+        },
+      }),
+      { status: 200, headers: { 'content-type': 'image/jpeg' } },
+    )) as typeof fetch;
+  await assert.rejects(downloadPicture(PIC_URL, endless), /too large/);
+  assert.ok(sent < 3 * 1024 * 1024, `stopped early (${sent} bytes)`);
 });

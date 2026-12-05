@@ -469,6 +469,49 @@ test('lookup number: national numbers refused; spacing, the daily allowance and 
   assert.deepEqual(ctx.wa.lookedUp, ['33612345678', '33612345679']);
 });
 
+test('lookup number: a rate-overlimit from WhatsApp stops lookups until the next day', async () => {
+  const ctx = seeded();
+  const clock = { now: Date.UTC(2026, 11, 5, 15, 0) };
+  ctx.lookups = new LookupLimits(openDatabase(':memory:'), { daily: { phone: 30 }, timeZone: 'Europe/Paris' }, () => clock.now);
+  const numberProfile = ctx.wa.numberProfile.bind(ctx.wa);
+  ctx.wa.numberProfile = async () => {
+    throw Object.assign(new Error('rate-overlimit'), { data: 429 });
+  };
+  const r = await call(lookupNumberTool, { phone: '+33612345678' }, ctx);
+  assert.equal(r.isError, true);
+  assert.match(r.text, /too many queries \(rate-overlimit\), so number lookups are stopped until 2026-12-06 00:00 Europe\/Paris\. Going on is how accounts get banned/);
+  ctx.wa.numberProfile = numberProfile;
+  clock.now += 3 * 3600e3;
+  const later = await call(lookupNumberTool, { phone: '+33612345678' }, ctx);
+  assert.match(later.text, /stopped until 2026-12-06 00:00/);
+  assert.deepEqual(ctx.wa.lookedUp, [], 'WhatsApp not asked again');
+  clock.now = Date.UTC(2026, 11, 5, 23, 0);
+  assert.equal((await call(lookupNumberTool, { phone: '+33612345678' }, ctx)).isError, false, 'the next day');
+
+  // Cut short half-way: what was read is shown, the rest is said to be missing, and lookups stop.
+  clock.now += 5000;
+  ctx.wa.profiles.set('33622222222', { phone: '33622222222', onWhatsApp: true, jid: '33622222222@s.whatsapp.net', picture: { state: 'none_or_hidden' }, rateLimited: true });
+  const cut = JSON.parse((await call(lookupNumberTool, { phone: '+33622222222' }, ctx)).text) as Record<string, string>;
+  assert.equal(cut.account, 'unknown');
+  assert.match(cut.incomplete!, /rate-overlimit before the lookup was complete.*stopped until 2026-12-07 00:00/);
+  clock.now += 5000;
+  assert.match((await call(lookupNumberTool, { phone: '+33612345678' }, ctx)).text, /stopped until 2026-12-07 00:00/);
+});
+
+test('lookup number: what the user\'s WhatsApp knows is found under the LID too; an unread business profile leaves the kind unknown', async () => {
+  const ctx = seeded();
+  const lid = '99887766@lid';
+  // A group whose members WhatsApp gave as LIDs only, and a contact known only by LID.
+  ctx.store.upsertGroup({ id: '120363000000000002@g.us', subject: 'Voisins', participants: [{ id: lid }, { id: ME }] });
+  ctx.store.upsertChat({ id: '120363000000000002@g.us' }, true);
+  ctx.store.upsertContact({ id: lid, notify: 'Camille' });
+  ctx.wa.profiles.set('33633333333', { phone: '33633333333', onWhatsApp: true, jid: '33633333333@s.whatsapp.net', lid, picture: { state: 'none_or_hidden' }, about: { state: 'none' }, businessError: 'Timed Out' });
+  const j = JSON.parse((await call(lookupNumberTool, { phone: '+33633333333' }, ctx)).text) as Record<string, unknown> & { in_your_whatsapp: Record<string, unknown> };
+  assert.deepEqual(j.in_your_whatsapp, { whatsapp_name: 'Camille', groups_in_common: ['Voisins'] });
+  assert.equal(j.account, 'unknown');
+  assert.equal(j.business_profile_error, 'Timed Out');
+});
+
 test('lookup number: offered unless WHATSAPP_LOOKUP_DAILY_LIMIT is 0, and announced in the instructions', () => {
   const ctx = testContext();
   const listed = (c: typeof ctx) => Object.keys((createMcpServer(c, allTools) as unknown as { _registeredTools: Record<string, { annotations?: { readOnlyHint?: boolean } }> })._registeredTools);
