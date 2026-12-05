@@ -9,13 +9,14 @@ import { phoneOf } from '../../whatsapp/store.js';
 import { SECURITY_NOTE, THIRD_PARTY, Warnings } from './guard.js';
 
 function preview(ctx: ToolContext, jid: string, kind: string, warnings: Warnings): { last_message?: string; warning?: string[]; unknown_sender?: true } {
-  const m = ctx.store.lastMessage(jid);
-  if (!m) return {};
+  const last = ctx.store.lastMessage(jid);
+  if (!last) return {};
+  const { shown: m, flags } = warnings.message(last);
   const body = m.deleted ? '(deleted)' : (m.text ?? (m.media ? `[${m.kind}${m.media.filename ? ` ${m.media.filename}` : ''}]` : `[${m.kind}]`));
   const who = m.fromMe ? 'me' : kind === 'group' ? ctx.store.personName(m.sender) : '';
   const line = `${who ? `${who}: ` : ''}${body.replace(/\s+/g, ' ')}`;
   // Warning signs are looked for in the whole message, not only in the 120 characters shown.
-  return { last_message: line.length > 120 ? `${line.slice(0, 120)}…` : line, ...warnings.of(m) };
+  return { last_message: line.length > 120 ? `${line.slice(0, 120)}…` : line, ...flags };
 }
 
 function linkedState(ctx: ToolContext): string {
@@ -155,7 +156,7 @@ export const readChatTool = defineTool({
     }
     const reactions = ctx.store.reactions(chat.jid, messages.map((m) => m.id));
     const warnings = new Warnings(ctx);
-    const lines = messages.map((m) => warnings.line(messageLine(ctx, m, { reactions: reactions.get(m.id) }), m));
+    const lines = messages.map((m) => warnings.line(m, (shown) => messageLine(ctx, shown, { reactions: reactions.get(m.id) })));
     const first = messages[0]!;
     const last = messages[messages.length - 1]!;
     const footer: string[] = [];
@@ -202,7 +203,7 @@ export const searchTool = defineTool({
     const res = ctx.store.search({ query: args.query, chatJid: chat?.jid, sender, since: parseWhen(args.since, tz), until: parseWhen(args.until, tz), limit: args.limit ?? 30, offset: args.offset });
     if (!res.messages.length) return textResult(`No messages match${args.query ? ` "${args.query}"` : ''}${chat ? ` in ${chat.name}` : ''}.${res.capped ? ' Only the newest 200,000 messages were searched: narrow with since/until.' : ''}`);
     const warnings = new Warnings(ctx);
-    const lines = res.messages.map((m) => warnings.line(messageLine(ctx, m, { withChat: !chat }), m));
+    const lines = res.messages.map((m) => warnings.line(m, (shown) => messageLine(ctx, shown, { withChat: !chat })));
     const next = res.more ? `\n\nMore results: offset ${(args.offset ?? 0) + res.messages.length}.` : '';
     return textResult(`Times in ${tz}.\n${warnings.noteLine()}${lines.join('\n')}${next}`);
   },

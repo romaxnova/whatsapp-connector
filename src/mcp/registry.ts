@@ -3,7 +3,7 @@
  * that keep results compact for claude.ai's limited context.
  */
 import type { ScheduledStore } from '../schedule/scheduled.js';
-import type { ApprovalStore } from '../security/approvals.js';
+import type { ApprovalStore, RiskWindow } from '../security/approvals.js';
 import type { MediaTextCache } from '../media/media-text.js';
 import * as z from 'zod';
 import type { CallToolResult } from '@modelcontextprotocol/server';
@@ -30,6 +30,11 @@ export interface ToolContext {
   scheduled?: ScheduledStore;
   /** First messages waiting for the owner's approval, and the chats approved before. */
   approvals?: ApprovalStore;
+  /**
+   * Set while Claude recently read a message that tried to steer it or asked for a code: first messages to
+   * new chats are held only then. Without it nothing is held.
+   */
+  recentRisk?: RiskWindow;
   /**
    * Set only by the approval page, to the id of the request the owner just approved: it lets that one
    * stored call through the new-recipient hold. Never set from a tool call.

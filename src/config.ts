@@ -44,7 +44,10 @@ export interface Config {
   retentionDays: number;
   /** Ask the phone for the full history when linking (true), or only the recent months WhatsApp sends by default. */
   fullHistory: boolean;
-  /** A first message to a chat the account never wrote to waits for the owner's tap on an approval link (NEW_RECIPIENT_APPROVAL, on by default). */
+  /**
+   * Within 30 minutes of Claude reading a message that tried to steer it or asked for a code, a first message to a chat
+   * the account never wrote to waits for the owner's tap on an approval link (NEW_RECIPIENT_APPROVAL, on by default).
+   */
   newRecipientApproval: boolean;
   /** Redirect URIs an OAuth client may use. Loopback entries match any port; an entry ending in "/*" any one last path segment. */
   allowedRedirectUris: string[];
