@@ -18,7 +18,7 @@ import type { MessageStore } from '../whatsapp/store.js';
 import { phoneOf } from '../whatsapp/store.js';
 import { esc, fmtTime, page } from './html.js';
 import { memoryReport } from '../memory.js';
-import type { ApprovalStore, PendingApproval } from '../security/approvals.js';
+import type { ApprovalStore, PendingApproval, RiskWindow } from '../security/approvals.js';
 import { localTime } from '../schedule/scheduled.js';
 
 /** What the admin page drives on the WhatsApp connection. */
@@ -42,6 +42,8 @@ export interface WebDeps {
   approvals?: ApprovalStore;
   /** Runs a held tool call the owner approved, through the same tool handler. */
   runApproved?: (p: PendingApproval) => Promise<{ ok: boolean; text: string }>;
+  /** Set while a risky message was read recently: first messages to new chats are held only then. */
+  recentRisk?: RiskWindow;
 }
 
 /** Who approved Claude: there is one owner, signed in with the admin password. */
@@ -180,6 +182,13 @@ export function createWebRouter(d: WebDeps): Router {
     res.redirect(303, '/admin?done=unlinked');
   });
 
+  // The owner dealt with the risky message: first messages to new chats go out directly again.
+  r.post('/admin/risk/clear', limiter, requireOwner, (_req, res) => {
+    d.recentRisk?.clear();
+    d.log.info('recent risk cleared');
+    res.redirect(303, '/admin?done=risk-cleared');
+  });
+
   r.post('/admin/approved/remove', limiter, requireOwner, form, (req, res) => {
     const chat = str(req.body?.chat);
     if (chat) d.approvals?.removeRecipient(chat);
@@ -278,7 +287,7 @@ ${loopback ? '<div class="alert warn">The redirect goes to a program on this com
       page({
         title,
         signedInAs: OWNER,
-        body: `<div class="card"><p>Claude asked to write to ${s.group ? 'a group' : 'someone'} this account has never written to. Check it: nothing goes out unless you press Send.</p>
+        body: `<div class="card"><p>Claude asked to write to ${s.group ? 'a group' : 'someone'} this account has never written to, shortly after reading a message that tried to give it instructions or asked for a code. Check it: nothing goes out unless you press Send.</p>
 <table>${rows}</table>
 <p class="muted">This request expires ${esc(localTime(p.expiresAt, tz))}.</p>
 <form method="post" action="${esc(action)}"><div class="row"><button class="primary" type="submit" name="decision" value="send">Send</button><button type="submit" name="decision" value="refuse">Refuse</button></div></form></div>`,
@@ -314,6 +323,7 @@ ${loopback ? '<div class="alert warn">The redirect goes to a program on this com
   function flash(done: string): string {
     if (done === 'unlinked') return '<div class="alert">WhatsApp is unlinked and the index erased. On the phone, the device has disappeared from Linked devices.</div>';
     if (done === 'revoked') return '<div class="alert">Access revoked: that client must connect again.</div>';
+    if (done === 'risk-cleared') return '<div class="alert">Cleared: first messages to new people go out directly again, until Claude reads another risky message.</div>';
     if (done === 'recipient-removed') return '<div class="alert">Removed: the next first message to that chat waits for your approval again.</div>';
     return '';
   }
@@ -391,7 +401,7 @@ ${families.length ? `<table><tr><th>Connected client</th><th>Since</th><th></th>
 
   function approvalsCard(): string {
     if (!d.config.newRecipientApproval) {
-      return '<div class="card"><h2>First messages</h2><p class="muted">Off: Claude\'s first messages to chats this account never wrote to go out without your approval (<code>NEW_RECIPIENT_APPROVAL=off</code>).</p></div>';
+      return '<div class="card"><h2>First messages</h2><p class="muted">Off: Claude\'s first messages to chats this account never wrote to go out without your approval, even after a risky message was read (<code>NEW_RECIPIENT_APPROVAL=off</code>).</p></div>';
     }
     if (!d.approvals) return '';
     const what = { message: 'message', file: 'files', voice: 'voice message', scheduled: 'scheduled message' } as const;
@@ -403,7 +413,12 @@ ${families.length ? `<table><tr><th>Connected client</th><th>Since</th><th></th>
     const approvedRows = approved
       .map((a) => `<tr><td>${esc(d.messages.chatName(a.chatId))}</td><td>${esc(fmtTime(Math.floor(a.approvedAt / 1000)))}</td><td><form method="post" action="/admin/approved/remove" class="inline"><input type="hidden" name="chat" value="${esc(a.chatId)}"><button class="danger" type="submit">Remove</button></form></td></tr>`)
       .join('');
-    return `<div class="card"><h2>First messages</h2><p>When Claude writes to someone this account has never written to, nothing goes out until you open the link it gives you and press <strong>Send</strong>.</p>
+    const until = d.recentRisk?.endsAt();
+    const risk = until
+      ? `<div class="alert warn">Claude read a message that tried to give it instructions or asked for a code: first messages to new people are held until ${esc(localTime(until, d.config.defaultTimezone))}.<form method="post" action="/admin/risk/clear" class="inline"> <button type="submit">Clear now</button></form></div>`
+      : '<p class="muted">No risky message read in the last 30 minutes: first messages to new people go out directly.</p>';
+    return `<div class="card"><h2>First messages</h2><p>Sends to new people are only held for 30 minutes after Claude read a message that tried to give it instructions or asked for a code. Then, when Claude writes to someone this account has never written to, nothing goes out until you open the link it gives you and press <strong>Send</strong>.</p>
+${risk}
 ${pending.length ? `<table><tr><th>Waiting for you</th><th></th><th>Asked</th><th></th></tr>${pendingRows}</table>` : '<p class="muted">Nothing is waiting for your approval.</p>'}
 ${approved.length ? `<details><summary>${approved.length} chat${approved.length > 1 ? 's' : ''} you approved</summary><p class="muted">Messages to these go out without asking. Remove one to be asked again.</p><table>${approvedRows}</table></details>` : ''}</div>`;
   }

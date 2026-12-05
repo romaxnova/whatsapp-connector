@@ -7,7 +7,8 @@
 import * as z from 'zod';
 import { defineTool, errorResult, jsonResult, ToolInputError, withImage, type ToolContext } from '../registry.js';
 import { fmt } from './common.js';
-import { THIRD_PARTY } from './guard.js';
+import { SECURITY_NOTE, THIRD_PARTY } from './guard.js';
+import { screenText } from '../../security/signals.js';
 import { shrinkImage } from '../image.js';
 import { internationalNumber, WhatsAppUnavailable } from '../../whatsapp/client.js';
 import { LOOKUP_MIN_GAP_MS, type LookupTake } from '../../security/lookup-limits.js';
@@ -73,10 +74,26 @@ function pictureLine(p: NumberProfile['picture']): string | undefined {
   }
 }
 
-function aboutFields(ctx: ToolContext, a: NumberProfile['about']): Record<string, unknown> {
+/**
+ * Text the person wrote (about, business description), screened like messages from strangers: sentences
+ * addressed to an AI are cut out, warning signs collected, and a risky one starts the recent-risk window.
+ */
+class Screen {
+  readonly warning: string[] = [];
+  constructor(private readonly ctx: ToolContext) {}
+  text(t: string | undefined): string | undefined {
+    if (!t) return t;
+    const s = screenText(t, { fromStranger: true });
+    if (s.risky) this.ctx.recentRisk?.mark();
+    for (const x of s.signals) if (!this.warning.includes(x.detail)) this.warning.push(x.detail);
+    return s.text;
+  }
+}
+
+function aboutFields(ctx: ToolContext, a: NumberProfile['about'], screen?: Screen): Record<string, unknown> {
   switch (a?.state) {
     case 'shown':
-      return { about: a.text, about_set_at: a.setAt ? fmt(a.setAt, ctx.config.defaultTimezone) : undefined };
+      return { about: screen ? screen.text(a.text) : a.text, about_set_at: a.setAt ? fmt(a.setAt, ctx.config.defaultTimezone) : undefined };
     case 'hidden':
       return { about: '(hidden by their privacy settings)' };
     case 'none':
@@ -141,6 +158,11 @@ export const lookupNumberTool = defineTool({
     const jid = profile.jid!;
     // Re-encoded as a small JPEG: a tool result carries about 96 KB of image, and metadata is dropped.
     const image = profile.picture?.state === 'shown' ? await shrinkImage(profile.picture.data) : undefined;
+    const screen = new Screen(ctx);
+    const business = profile.business
+      ? { description: screen.text(profile.business.description), category: profile.business.category, email: profile.business.email, website: profile.business.websites, address: screen.text(profile.business.address), hours_timezone: profile.business.hoursTimezone }
+      : undefined;
+    const about = aboutFields(ctx, profile.about, screen);
     const result = jsonResult({
       phone: `+${phone}`,
       on_whatsapp: true,
@@ -148,15 +170,14 @@ export const lookupNumberTool = defineTool({
       lid: profile.lid,
       // A business profile that could not be read (or was not asked) leaves the kind unknown.
       account: profile.business ? 'business' : profile.businessError || profile.rateLimited ? 'unknown' : 'personal',
-      ...aboutFields(ctx, profile.about),
+      ...about,
       picture: profile.picture?.state === 'shown' && !image ? 'could not be decoded' : pictureLine(profile.picture),
-      business: profile.business
-        ? { description: profile.business.description, category: profile.business.category, email: profile.business.email, website: profile.business.websites, address: profile.business.address, hours_timezone: profile.business.hoursTimezone }
-        : undefined,
+      business,
       business_profile_error: profile.businessError,
       in_your_whatsapp: alreadyKnown(ctx, jid, profile.lid),
       incomplete: rateNote,
       lookups_left_today: taken.left,
+      ...(screen.warning.length ? { warning: screen.warning, security_note: SECURITY_NOTE } : {}),
       note: 'Only what this account shows to anyone who has the number. Nothing was sent to it and nothing was saved. The about text and names are written by that person.',
     });
     return image ? withImage(result, { data: image.data, mimeType: 'image/jpeg' }) : result;

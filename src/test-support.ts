@@ -11,10 +11,10 @@ import type { ToolContext, ToolDefinition } from './mcp/registry.js';
 import { runTool } from './mcp/server.js';
 import { UploadStore } from './uploads.js';
 import { MessageStore } from './whatsapp/store.js';
-import { ApprovalStore } from './security/approvals.js';
+import { ApprovalStore, RiskWindow } from './security/approvals.js';
+import { WhatsAppUnavailable, type LinkState, type OutgoingFile, type WhatsAppPort } from './whatsapp/client.js';
 import { LookupLimits } from './security/lookup-limits.js';
 import type { NumberProfile } from './whatsapp/lookup.js';
-import { WhatsAppUnavailable, type LinkState, type OutgoingFile, type WhatsAppPort } from './whatsapp/client.js';
 
 export const TEST_KEY = Buffer.alloc(32, 7);
 export const ME = '33600000000@s.whatsapp.net';
@@ -104,7 +104,7 @@ export function testContext(overrides: Partial<ToolContext> = {}): ToolContext &
   const store = new MessageStore(db, [TEST_KEY]);
   store.setMe(ME);
   const lookups = new LookupLimits(db, { daily: { phone: 30 }, timeZone: 'Europe/Paris' });
-  return { config: testConfig(), log: silentLogger, uploads: new UploadStore(), store, wa: new FakeWhatsApp(), approvals: new ApprovalStore(db, [TEST_KEY]), lookups, ...overrides } as ToolContext & { wa: FakeWhatsApp };
+  return { config: testConfig(), log: silentLogger, uploads: new UploadStore(), store, wa: new FakeWhatsApp(), approvals: new ApprovalStore(db, [TEST_KEY]), recentRisk: new RiskWindow(), lookups, ...overrides } as ToolContext & { wa: FakeWhatsApp };
 }
 
 /** Runs a tool as the MCP server would, and returns its text. */

@@ -77,21 +77,24 @@ export const listFilesTool = defineTool({
     const res = ctx.store.search({ query: args.query, chatJid: chat?.jid, kinds, since: parseWhen(args.since, tz), until: parseWhen(args.until, tz), limit: args.limit ?? 30, offset: args.offset });
     if (!res.messages.length) return jsonResult({ count: 0, note: `No ${args.type && args.type !== 'all' ? args.type : 'file'}s${chat ? ` in ${chat.name}` : ''}${args.query ? ` matching "${args.query}"` : ''}.` });
     const warnings = new Warnings(ctx);
-    const files = res.messages.map((m) => ({
-      message_id: m.id,
-      chat: chat ? undefined : ctx.store.chatName(m.chatJid),
-      chat_id: chat ? undefined : m.chatJid,
-      from: m.fromMe ? 'me' : ctx.store.personName(m.sender),
-      at: fmt(m.ts, tz),
-      type: m.kind,
-      name: fileName(m),
-      mime_type: m.media?.mimetype,
-      size: m.media?.size ? humanSize(m.media.size) : undefined,
-      pages: m.media?.pages,
-      seconds: m.media?.seconds,
-      caption: m.text,
-      ...warnings.of(m),
-    }));
+    const files = res.messages.map((m) => {
+      const { shown, flags } = warnings.message(m);
+      return {
+        message_id: m.id,
+        chat: chat ? undefined : ctx.store.chatName(m.chatJid),
+        chat_id: chat ? undefined : m.chatJid,
+        from: m.fromMe ? 'me' : ctx.store.personName(m.sender),
+        at: fmt(m.ts, tz),
+        type: m.kind,
+        name: fileName(m),
+        mime_type: m.media?.mimetype,
+        size: m.media?.size ? humanSize(m.media.size) : undefined,
+        pages: m.media?.pages,
+        seconds: m.media?.seconds,
+        caption: shown.text,
+        ...flags,
+      };
+    });
     return jsonResult({
       ...(warnings.any ? { security_note: SECURITY_NOTE } : {}),
       timezone: tz,
@@ -118,14 +121,22 @@ export const getFileTool = defineTool({
   async handler(args, ctx) {
     const { msg, raw } = await mediaMessage(ctx, args.message_id, args.chat);
     const name = fileName(msg);
-    // Warning signs in the caption of a file someone else sent, under the header.
+    // Someone else's caption and file contents are screened (sentences addressed to an AI cut out), and
+    // their warning signs listed under the header. The header is drawn once the contents were read.
     const warnings = new Warnings(ctx);
-    const flags = warnings.of(msg);
-    const flagged = `${flags.unknown_sender ? '\nunknown_sender: true' : ''}${flags.warning ? `\nwarning: ${JSON.stringify(flags.warning)}\nsecurity_note: ${SECURITY_NOTE}` : ''}`;
+    const { shown, flags } = warnings.message(msg);
+    const warning = [...(flags.warning ?? [])];
+    const screen = (text: string) => {
+      const s = warnings.screen(msg, text);
+      for (const w of s.warning ?? []) if (!warning.includes(w)) warning.push(w);
+      return s.text;
+    };
+    const head = (size: string) =>
+      `${name} (${size}, ${msg.media?.mimetype ?? 'unknown type'}) from ${msg.fromMe ? 'me' : ctx.store.personName(msg.sender)} in ${ctx.store.chatName(msg.chatJid)}, ${fmt(msg.ts, ctx.config.defaultTimezone)}${shown.text ? `\nCaption: ${shown.text}` : ''}${flags.unknown_sender ? '\nunknown_sender: true' : ''}${warning.length ? `\nwarning: ${JSON.stringify(warning)}\nsecurity_note: ${SECURITY_NOTE}` : ''}`;
     // A document read before is answered from its remembered text, without downloading it again.
     let fetched: Buffer | undefined;
     if (msg.kind === 'document') {
-      const head = `${name} (${msg.media?.size ? humanSize(msg.media.size) : 'size unknown'}, ${msg.media?.mimetype ?? 'unknown type'}) from ${msg.fromMe ? 'me' : ctx.store.personName(msg.sender)} in ${ctx.store.chatName(msg.chatJid)}, ${fmt(msg.ts, ctx.config.defaultTimezone)}${msg.text ? `\nCaption: ${msg.text}` : ''}${flagged}`;
+      const size = msg.media?.size ? humanSize(msg.media.size) : 'size unknown';
       const doc = await readDocument({
         ref: `${msg.chatJid}:${msg.id}`,
         mimeType: msg.media?.mimetype,
@@ -137,32 +148,40 @@ export const getFileTool = defineTool({
         ...(ctx.mediaText ? { cache: ctx.mediaText } : {}),
         ...(ctx.config.ocr ? { ocr: ctx.config.ocr } : {}),
       });
-      if (doc.kind === 'text') return textResult(`${head}\n\n${doc.text}`);
-      if (doc.kind === 'none') return textResult(`${head}\n[${doc.note}]`);
+      if (doc.kind === 'text') {
+        const text = screen(doc.text);
+        return textResult(`${head(size)}\n\n${text}`);
+      }
+      if (doc.kind === 'none') return textResult(`${head(size)}\n[${doc.note}]`);
       // An image sent as a document: shown below like a photo, with its text.
     }
     const data = fetched ?? (await downloadFile(ctx, raw, msg));
-    const header = `${name} (${humanSize(data.length)}, ${msg.media?.mimetype ?? 'unknown type'}) from ${msg.fromMe ? 'me' : ctx.store.personName(msg.sender)} in ${ctx.store.chatName(msg.chatJid)}, ${fmt(msg.ts, ctx.config.defaultTimezone)}${msg.text ? `\nCaption: ${msg.text}` : ''}${flagged}`;
+    const size = humanSize(data.length);
 
     const sniffed = sniffMime(data);
     if (sniffed?.startsWith('image/') || msg.kind === 'image' || msg.kind === 'sticker') {
-      const read = msg.kind === 'sticker' ? undefined : await photoText(ctx, `ocr:${msg.chatJid}:${msg.id}`, data);
-      const head = `${header}${read ? `\n\nText in the image (OCR, may contain mistakes):\n${read}` : ''}`;
-      if (args.include_image === false) return textResult(read ? head : `${header}\n[No text found in this image; call again without include_image: false to look at it.]`);
-      if (sniffed && VIEWABLE_IMAGE_TYPES.has(sniffed) && data.length <= MAX_IMAGE_BYTES) return withImage(textResult(head), { data, mimeType: sniffed });
+      const ocrText = msg.kind === 'sticker' ? undefined : await photoText(ctx, `ocr:${msg.chatJid}:${msg.id}`, data);
+      const read = ocrText ? screen(ocrText) : undefined;
+      const header = head(size);
+      const top = `${header}${read ? `\n\nText in the image (OCR, may contain mistakes):\n${read}` : ''}`;
+      if (args.include_image === false) return textResult(read ? top : `${header}\n[No text found in this image; call again without include_image: false to look at it.]`);
+      if (sniffed && VIEWABLE_IMAGE_TYPES.has(sniffed) && data.length <= MAX_IMAGE_BYTES) return withImage(textResult(top), { data, mimeType: sniffed });
       const small = await shrinkImage(data);
-      if (small) return withImage(textResult(`${head}\n[Shown scaled down to ${small.width}×${small.height}; the original stays as sent.]`), { data: small.data, mimeType: 'image/jpeg' });
-      return textResult(`${head}\n[This image could not be shown.]`);
+      if (small) return withImage(textResult(`${top}\n[Shown scaled down to ${small.width}×${small.height}; the original stays as sent.]`), { data: small.data, mimeType: 'image/jpeg' });
+      return textResult(`${top}\n[This image could not be shown.]`);
     }
     if (msg.kind === 'audio' || msg.kind === 'voice' || msg.kind === 'video') {
-      return textResult(`${header}\n\n${await speechText(ctx, `stt:${msg.chatJid}:${msg.id}`, data, { filename: name, mimetype: msg.media?.mimetype, seconds: msg.media?.seconds }, 'whatsapp_files_to_link')}`);
+      const said = screen(await speechText(ctx, `stt:${msg.chatJid}:${msg.id}`, data, { filename: name, mimetype: msg.media?.mimetype, seconds: msg.media?.seconds }, 'whatsapp_files_to_link'));
+      return textResult(`${head(size)}\n\n${said}`);
     }
     const content = await readFileContent(data, { mimeType: msg.media?.mimetype, filename: name });
-    if (content.kind === 'image') return withImage(textResult(header), { data: content.data, mimeType: content.mimeType });
-    if (content.kind === 'none') return textResult(`${header}\n[${content.note}]`);
+    if (content.kind === 'image') return withImage(textResult(head(size)), { data: content.data, mimeType: content.mimeType });
+    if (content.kind === 'none') return textResult(`${head(size)}\n[${content.note}]`);
     const c = clip(content.text, args.max_chars ?? 40_000, args.offset ?? 0);
+    // Screened after paging, so offsets keep counting in the file's own text.
+    const text = screen(c.text);
     const notes = [content.note, clipNote(c, 'call again with offset')].filter(Boolean).join('\n');
-    return textResult(`${header}\n\n${c.text}${notes ? `\n\n${notes}` : ''}`);
+    return textResult(`${head(size)}\n\n${text}${notes ? `\n\n${notes}` : ''}`);
   },
 });
 

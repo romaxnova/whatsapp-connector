@@ -4,7 +4,7 @@
  * and the browser pages.
  */
 import type { ScheduledStore } from './schedule/scheduled.js';
-import type { ApprovalStore, PendingApproval } from './security/approvals.js';
+import type { ApprovalStore, PendingApproval, RiskWindow } from './security/approvals.js';
 import type { LookupLimits } from './security/lookup-limits.js';
 import type { MediaTextCache } from './media/media-text.js';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
@@ -49,6 +49,8 @@ export interface AppDeps {
   scheduled?: ScheduledStore;
   /** First messages waiting for the owner's approval; without it, such sends are refused. */
   approvals?: ApprovalStore;
+  /** Set while a risky message was read recently: first messages to new chats are held only then. */
+  recentRisk?: RiskWindow;
   /** Daily allowance of number lookups; without it, lookups are refused. */
   lookups?: LookupLimits;
 }
@@ -82,7 +84,7 @@ export function createApp(d: AppDeps): Express {
 
   // ---- MCP endpoint ----
   const uploads = d.uploads ?? new UploadStore();
-  const ctx: ToolContext = { config, log, uploads, store: d.messages, wa: d.wa, ...(d.fetchImpl ? { fetchImpl: d.fetchImpl } : {}), ...(d.mediaText ? { mediaText: d.mediaText } : {}), ...(d.scheduled ? { scheduled: d.scheduled } : {}), ...(d.approvals ? { approvals: d.approvals } : {}), ...(d.lookups ? { lookups: d.lookups } : {}) };
+  const ctx: ToolContext = { config, log, uploads, store: d.messages, wa: d.wa, ...(d.fetchImpl ? { fetchImpl: d.fetchImpl } : {}), ...(d.mediaText ? { mediaText: d.mediaText } : {}), ...(d.scheduled ? { scheduled: d.scheduled } : {}), ...(d.approvals ? { approvals: d.approvals } : {}), ...(d.recentRisk ? { recentRisk: d.recentRisk } : {}), ...(d.lookups ? { lookups: d.lookups } : {}) };
   const mcp = express.Router();
   mcp.use(rateLimit({ windowMs: 60 * 1000, limit: 300, standardHeaders: true, legacyHeaders: false }));
   if (config.anthropicIpLock) mcp.use(ipAllowlist(config.anthropicIpRanges, log));
@@ -144,7 +146,7 @@ export function createApp(d: AppDeps): Express {
     const result = await runTool(def, args, { ...ctx, approved: p.id });
     return { ok: !result.isError, text: result.content.map((c) => (c.type === 'text' ? c.text : '')).join('\n') };
   };
-  app.use(createWebRouter({ config, store: d.store, clients: d.clients, provider: d.provider, log, wa: d.wa, messages: d.messages, ...(d.approvals ? { approvals: d.approvals, runApproved } : {}) }));
+  app.use(createWebRouter({ config, store: d.store, clients: d.clients, provider: d.provider, log, wa: d.wa, messages: d.messages, ...(d.approvals ? { approvals: d.approvals, runApproved } : {}), ...(d.recentRisk ? { recentRisk: d.recentRisk } : {}) }));
 
   app.use((_req, res) => {
     res.status(404).type('text/plain').send('Not found');

@@ -2,7 +2,7 @@
  * Entry point: wires configuration, storage, the WhatsApp connection and the HTTP app together.
  */
 import { ScheduledSender, ScheduledStore } from './schedule/scheduled.js';
-import { ApprovalStore } from './security/approvals.js';
+import { ApprovalStore, RiskWindow } from './security/approvals.js';
 import { LookupLimits } from './security/lookup-limits.js';
 import sharp from 'sharp';
 import { MediaTextCache } from './media/media-text.js';
@@ -68,7 +68,9 @@ function main(): void {
   const scheduled = new ScheduledStore(db, keys);
   const approvals = new ApprovalStore(db, keys);
   const lookups = new LookupLimits(db, { daily: { phone: config.lookupDailyLimit }, timeZone: config.defaultTimezone });
-  const app = createApp({ config, log, store, clients, provider, tools: allTools, messages, wa, uploads, mediaText, scheduled, approvals, lookups });
+  // In memory: a restart forgets a recent risky read.
+  const recentRisk = new RiskWindow();
+  const app = createApp({ config, log, store, clients, provider, tools: allTools, messages, wa, uploads, mediaText, scheduled, approvals, recentRisk, lookups });
   const server = app.listen(config.port, '0.0.0.0', (err?: Error) => {
     if (err) {
       log.error('could not start listening', { port: config.port, error: err.message });

@@ -3,7 +3,7 @@
  * that keep results compact for claude.ai's limited context.
  */
 import type { ScheduledStore } from '../schedule/scheduled.js';
-import type { ApprovalStore } from '../security/approvals.js';
+import type { ApprovalStore, RiskWindow } from '../security/approvals.js';
 import type { LookupLimits } from '../security/lookup-limits.js';
 import type { MediaTextCache } from '../media/media-text.js';
 import * as z from 'zod';
@@ -33,6 +33,11 @@ export interface ToolContext {
   approvals?: ApprovalStore;
   /** Daily allowance and spacing of number lookups (whatsapp_lookup_number); without it, lookups are refused. */
   lookups?: LookupLimits;
+  /**
+   * Set while Claude recently read a message that tried to steer it or asked for a code: first messages to
+   * new chats are held only then. Without it nothing is held.
+   */
+  recentRisk?: RiskWindow;
   /**
    * Set only by the approval page, to the id of the request the owner just approved: it lets that one
    * stored call through the new-recipient hold. Never set from a tool call.
