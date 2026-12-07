@@ -30,6 +30,7 @@ import type { MessageStore } from './whatsapp/store.js';
 import type { WhatsAppPort } from './whatsapp/client.js';
 import { createWebRouter, type LinkControl } from './web/routes.js';
 import { setSourceLink } from './web/html.js';
+import { relayRouter } from './web/relay.js';
 import { uploadRouter } from './web/upload.js';
 
 export interface AppDeps {
@@ -131,6 +132,9 @@ export function createApp(d: AppDeps): Express {
 
   // ---- Upload links: files to send on WhatsApp, from the phone, Claude's sandbox or G-Spot Assistant (capability URLs) ----
   app.use('/upload', uploadRouter(uploads, log));
+
+  // ---- Relay for the owner's other servers (G-Spot Assistant's forwarding rules), only to chats already written in ----
+  app.use(relayRouter(ctx, config.relayToken));
 
   // ---- Browser pages ----
   // The owner's tap on an approval page runs the held call through the same tool handler, marked as approved.

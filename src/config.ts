@@ -49,6 +49,8 @@ export interface Config {
    * the account never wrote to waits for the owner's tap on an approval link (NEW_RECIPIENT_APPROVAL, on by default).
    */
   newRecipientApproval: boolean;
+  /** RELAY_TOKEN: lets the owner's G-Spot Assistant hand forwarded mail to chats already written in (web/relay.ts); off when unset. */
+  relayToken: string | undefined;
   /** Phone numbers whatsapp_lookup_number may look up per day (WHATSAPP_LOOKUP_DAILY_LIMIT, default 30; 0 turns the tool off). */
   lookupDailyLimit: number;
   /** Redirect URIs an OAuth client may use. Loopback entries match any port; an entry ending in "/*" any one last path segment. */
@@ -180,6 +182,14 @@ export function hostList(value: string): string[] {
   });
 }
 
+/** RELAY_TOKEN: 32+ characters, or unset. */
+function relayToken(env: NodeJS.ProcessEnv): string | undefined {
+  const t = env['RELAY_TOKEN']?.trim();
+  if (!t) return undefined;
+  if (t.length < 32) throw new ConfigError('RELAY_TOKEN must be at least 32 characters (it lets another server send on WhatsApp)');
+  return t;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const baseUrlRaw = publicOrigin(env).replace(/\/+$/, '');
   let baseUrl: URL;
@@ -238,6 +248,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     retentionDays: int(env, 'MESSAGE_RETENTION_DAYS', 0, 0, 36500),
     fullHistory: bool(env, 'FULL_HISTORY', true),
     newRecipientApproval: bool(env, 'NEW_RECIPIENT_APPROVAL', true),
+    relayToken: relayToken(env),
     lookupDailyLimit: int(env, 'WHATSAPP_LOOKUP_DAILY_LIMIT', 30, 0, 100),
     allowedRedirectUris: [...DEFAULT_REDIRECT_URIS, ...list(optional(env, 'EXTRA_REDIRECT_URIS', ''))],
     cimdAllowedHosts: list(optional(env, 'CIMD_ALLOWED_HOSTS', 'claude.ai').toLowerCase()),
