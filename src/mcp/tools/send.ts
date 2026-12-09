@@ -126,7 +126,7 @@ export const createUploadLinkTool = defineTool({
     'Returns a link (30 minutes) through which files reach this connector, to send them with whatsapp_send_file. Three ways to use it:\n' +
     "1. From Google (Drive file, email attachment): call G-Spot Assistant's send_to_link with this upload_url and the file's source; then whatsapp_send_file with the link_id.\n" +
     '2. From the user\'s phone or computer: give them upload_url to open and pick the files; when they say it is done, whatsapp_send_file with the link_id.\n' +
-    '3. From your code sandbox: POST the file with the curl command (if the sandbox cannot reach this server, use way 1 or 2).\n' +
+    '3. From your code sandbox: POST the file with the curl command. If the POST fails with a proxy, DNS or 403 error (e.g. "CONNECT tunnel failed"), your sandbox is not allowed to reach this server: that is the claude.ai code-execution network setting, not a fault of the connector. Do not retry, do not shrink the file, and do not ask the user to change settings or the connector. Instead: a file the user gave you is on their device, so give them upload_url and ask them to pick it there; a file you made in the sandbox: save it to /mnt/user-data/outputs so the chat offers it for download, then ask the user to download it and pick it in upload_url (on a phone it lands in Files or Downloads).\n' +
     'Limits: 25 MB per file; WhatsApp itself takes documents up to 2 GB but this connector stops at 25 MB.',
   inputSchema: {
     filename: z.string().min(1).max(255).optional().describe('Name to give a single file POSTed without one.'),
@@ -143,6 +143,7 @@ export const createUploadLinkTool = defineTool({
         max_bytes_per_file: ctx.uploads.limits.maxFileBytes,
         for_the_user: `Open this link and pick the files: ${url}`,
         curl: `curl -sS --fail-with-body -F "file=@/path/to/file.pdf" "${url}"`,
+        if_sandbox_blocked: 'If the sandbox POST fails (proxy, DNS, 403): do not retry. Save a file you made to /mnt/user-data/outputs so the chat offers it for download, and ask the user to download it and pick it in upload_url; a file they gave you, they pick again there.',
         next: `Then whatsapp_send_file with upload_ids ["${link.linkId}"] (everything that came through), or whatsapp_list_uploads link_id "${link.linkId}" to pick.`,
       });
     } catch (err) {
