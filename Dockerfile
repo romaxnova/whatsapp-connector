@@ -5,6 +5,9 @@ FROM node:24-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
+# Baileys fix for "Waiting for this message" on the owner's phone (see the script); the build stops if it no longer applies.
+COPY scripts/patch-baileys.mjs ./scripts/
+RUN node scripts/patch-baileys.mjs
 COPY tsconfig.json ./
 COPY src ./src
 RUN npm run build \

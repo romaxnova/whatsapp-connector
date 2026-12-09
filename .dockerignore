@@ -4,4 +4,5 @@
 !package-lock.json
 !tsconfig.json
 !src/
+!scripts/patch-baileys.mjs
 !docker/entrypoint.sh
