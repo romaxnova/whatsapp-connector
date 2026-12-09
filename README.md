@@ -6,6 +6,21 @@ Let Claude read your WhatsApp chats and groups, browse and read the files people
 
 You run your own private copy. It joins your WhatsApp as a **linked device**, like WhatsApp Web. Your phone keeps working as usual.
 
+## How it works
+
+```mermaid
+flowchart LR
+    U(["You, in Claude"]) --> C["Claude"]
+    C -- MCP over HTTPS --> S["<b>Your server</b><br/>WhatsApp Connector"]
+    S -- linked device --> W["WhatsApp"]
+    P(["Your phone"]) --- W
+    S --- I[("Message index<br/>and encrypted session")]
+    S <-. files .-> G["G-Spot Assistant<br/>Gmail and Drive"]
+    S <-. files .-> T["Telegram Connector"]
+```
+
+The server joins your WhatsApp as a linked device and keeps its own index of your chats, so Claude can search and read them at any time. Files move straight between your connectors, never through Claude.
+
 ## What you can ask Claude
 
 - "What's new in the apartments group since yesterday? Anything under 1,300 € near Bastille?"
