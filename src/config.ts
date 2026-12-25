@@ -15,6 +15,8 @@ export interface Config {
   /** Public HTTPS origin of this server, e.g. https://whatsapp.up.railway.app (no trailing slash). */
   baseUrl: URL;
   port: number;
+  /** Lets the owner's watchdog read GET /status (WATCH_TOKEN, 32+ characters); off when not set. */
+  watchToken: string | undefined;
   /** Path of the MCP endpoint; the full URL is what the owner pastes into claude.ai. */
   mcpPath: string;
   mcpUrl: URL;
@@ -190,6 +192,13 @@ function relayToken(env: NodeJS.ProcessEnv): string | undefined {
   return t;
 }
 
+function watchToken(env: NodeJS.ProcessEnv): string | undefined {
+  const t = env['WATCH_TOKEN']?.trim();
+  if (!t) return undefined;
+  if (t.length < 32) throw new ConfigError('WATCH_TOKEN must be at least 32 characters');
+  return t;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const baseUrlRaw = publicOrigin(env).replace(/\/+$/, '');
   let baseUrl: URL;
@@ -231,6 +240,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return {
     baseUrl,
     port: int(env, 'PORT', 8080, 1, 65535),
+    watchToken: watchToken(env),
     mcpPath,
     mcpUrl: new URL(mcpPath, baseUrl),
     serverName: optional(env, 'SERVER_NAME', 'WhatsApp Connector'),

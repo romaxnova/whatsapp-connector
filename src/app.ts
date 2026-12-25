@@ -32,6 +32,7 @@ import { createWebRouter, type LinkControl } from './web/routes.js';
 import { setSourceLink } from './web/html.js';
 import { relayRouter } from './web/relay.js';
 import { uploadRouter } from './web/upload.js';
+import { statusRouter } from './web/status.js';
 
 export interface AppDeps {
   config: Config;
@@ -135,6 +136,12 @@ export function createApp(d: AppDeps): Express {
 
   // ---- Relay for the owner's other servers (G-Spot Assistant's forwarding rules), only to chats already written in ----
   app.use(relayRouter(ctx, config.relayToken));
+  app.use(
+    statusRouter(config.watchToken, () => {
+      const l = d.wa.status();
+      return { ok: l.state === 'open', state: l.state, ...(l.state === 'open' ? { since: l.since } : l.state === 'logged_out' ? { since: l.at } : {}) };
+    }),
+  );
 
   // ---- Browser pages ----
   // The owner's tap on an approval page runs the held call through the same tool handler, marked as approved.
