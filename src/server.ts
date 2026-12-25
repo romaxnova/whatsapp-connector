@@ -21,6 +21,7 @@ import { MessageStore } from './whatsapp/store.js';
 import { WhatsAppService } from './whatsapp/client.js';
 import { allTools } from './mcp/tools/index.js';
 import { VERSION } from './version.js';
+import { drainHttp } from './web/drain.js';
 
 const DAY_S = 24 * 60 * 60;
 
@@ -122,17 +123,23 @@ function main(): void {
   );
   housekeeping.unref();
 
+  let stopAt = 0;
   const shutdown = (signal: string) => {
+    if (stopAt) return;
+    stopAt = Date.now();
     log.info('shutting down', { signal });
     clearInterval(housekeeping);
-    wa.stop();
-    server.close(() => {
+    // Calls in flight get 2.5 s to finish; then the WhatsApp link and the database close and the
+    // process exits, so the next container (same volume) starts seconds sooner.
+    void drainHttp(server, 2500).then(async () => {
+      wa.stop();
       try {
         checkpoint(db, 'TRUNCATE');
       } catch {
         /* best effort */
       }
       db.close();
+      log.info('stopped', { ms: Date.now() - stopAt });
       process.exit(0);
     });
     setTimeout(() => process.exit(0), 5000).unref();
